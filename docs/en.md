@@ -91,3 +91,5 @@ a button: each press switches the mute on or off.
 
 The integration only talks to your radios, on your local network. Nothing
 leaves your home.
+
+Frontier Silicon and its logo are trademarks of Frontier Smart Technologies Ltd. This integration is unofficial and is not affiliated with, endorsed or sponsored by Frontier Smart Technologies Ltd.

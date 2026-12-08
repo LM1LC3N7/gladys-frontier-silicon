@@ -101,3 +101,5 @@ Gladys comme un bouton : chaque appui active ou coupe la sourdine.
 
 L'intégration ne parle qu'à vos radios, sur votre réseau local. Rien ne
 quitte votre maison.
+
+Frontier Silicon et son logo sont des marques de Frontier Smart Technologies Ltd. Cette intégration est non officielle, sans lien avec Frontier Smart Technologies Ltd ni approuvée par Frontier Smart Technologies Ltd.

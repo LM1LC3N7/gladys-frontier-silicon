@@ -47,3 +47,7 @@
 - A per-radio PIN when several radios have different PINs.
 - An SSDP scan when a created radio stays offline, to follow a new address
   without a manual Discovery.
+
+## Decisions
+
+- 2026-12-08 — Logo: not taken; https://www.frontiersmart.com/ shows a header logo but the site answers 403 (Cloudflare) to a download and the real file URL is not readable, so no logo file could be fetched from the official site (to retry later); holder read in the footer: Frontier Smart Technologies Ltd (No. 04213838).
