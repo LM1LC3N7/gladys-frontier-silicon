@@ -2,13 +2,16 @@
 // Finding the radios (pure): the raw SSDP answers relayed by the core, the
 // device description they point to, and the FSAPI address of a radio.
 //
-// An SSDP answer of a radio (built blind, shaped after Home Assistant's
-// discovery and netdisco's filter):
+// An SSDP answer of a radio (a Pure Evoke C-F6; the word before `fsapi`
+// changes with the brand):
 //   HTTP/1.1 200 OK
-//   LOCATION: http://192.168.1.20:8080/dd.xml
-//   ST: urn:schemas-frontier-silicon-com:undok:fsapi:1
-//   USN: uuid:3dcc7100-...::urn:schemas-frontier-silicon-com:undok:fsapi:1
+//   LOCATION: http://192.168.1.20:80/device
+//   SERVER: FOS/1.0 UPnP/1.0 Jupiter/6.5
+//   ST: urn:schemas-frontier-silicon-com:pure_308:fsapi:1
+//   USN: uuid:46c19e4a-...::urn:schemas-frontier-silicon-com:pure_308:fsapi:1
 //   SPEAKER-NAME: Kitchen radio
+// The same radio also answers as a plain UPnP renderer (another LOCATION,
+// no SPEAKER-NAME): those answers are left out.
 // The description (afsapi reads it at http://<ip>/device too) holds the
 // FSAPI address: <netRemote>...<webfsapi>http://192.168.1.20:80/fsapi</webfsapi>
 //
@@ -55,7 +58,10 @@ export function ssdpRadio(result) {
   }
   const headers = parseSsdpHeaders(result.headers);
   const target = `${headers.st ?? ''} ${headers.nt ?? ''} ${headers.usn ?? ''}`;
-  if (!isFrontier(target)) {
+  // Its `upnp:rootdevice` answer carries no FSAPI target: when the other
+  // one is lost (UDP), the server and the speaker name still tell the radio.
+  const speaker = /\bFOS\//.test(headers.server ?? '') && Boolean(headers['speaker-name']);
+  if (!isFrontier(target) && !speaker) {
     return undefined;
   }
   let location;

@@ -10,6 +10,39 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+### Added
+
+- The Gladys music player (Gladys 5.3): station or title, artist, album,
+  artwork, live badge or progress bar, play and pause, previous, next,
+  shuffle, repeat, volume and mute, each where the source allows it.
+- The library and the search of the player: the presets of the current source
+  and the sources, also for the "play music on a speaker" scene action.
+- Option "Show artwork from the internet", off by default: without it, only the
+  images served by the radio itself are shown.
+- "Play" turns on a radio in standby.
+
+### Changed
+
+- Gladys 5.3 or later is required.
+- To get the new features on a radio already added: open Discovery, scan, then
+  press "Update" on the radio.
+- The playback state is now 2 (stopped) instead of 0 for a radio in standby or
+  stopped, and 3 while it loads; 0 now means paused only. Check the scenes
+  that compare it.
+- "Pause" works on live sources (internet radio, DAB, FM, AUX), which have no
+  pause: the radio is muted, "play" gives the sound back.
+- A command the source does not have (shuffle on DAB...) says so, instead of
+  being silently ignored by the radio.
+
+### Fixed
+
+- Radios missing from Discovery: each brand answers its own SSDP target (a Pure
+  Evoke C-F6 for instance), and Gladys only searched the first declared one.
+- Play and pause show as buttons in the device list, no longer as "No value
+  recorded".
+- A radio that freezes for up to 5 seconds, as some do, no longer loses the
+  reading or the command.
+
 ## [0.1.3] - 2026-12-08
 
 ### Changed

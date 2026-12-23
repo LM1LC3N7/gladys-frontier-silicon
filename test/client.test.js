@@ -53,6 +53,7 @@ test('GET, SET and LIST_GET_NEXT carry the PIN, close the connection, read the v
     'mute',
     'modeKey',
     'status',
+    'caps',
     'name',
     'text',
     'artist',
@@ -150,7 +151,7 @@ test('errors: statuses, PIN, HTTP, timeouts, garbage; never the PIN in a message
   assert.deepEqual(messages, [
     'http: netRemote.sys.power: HTTP 404',
     'protocol: netRemote.sys.power: not an FSAPI answer (unexpected answer <html>)',
-    'timeout: netRemote.sys.power: no answer within 5 s',
+    'timeout: netRemote.sys.power: no answer within 8 s',
     'redirect: netRemote.sys.power: HTTP 302 redirect refused',
   ]);
   assert.ok(messages.every((m) => !m.includes('9876')));

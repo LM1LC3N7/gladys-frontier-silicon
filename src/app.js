@@ -1,17 +1,23 @@
 // -----------------------------------------------------------------------------
 // The integration itself: discovery (SSDP through the core + typed
 // addresses), the paced reading of every radio the user created, the
-// commands, the scene trigger and actions, the widget and the buttons.
+// commands, the music player and its catalog, the scene trigger and actions,
+// the widget and the buttons.
 // index.js only wires the SDK handlers to it.
 //
 // Pace (see CLAUDE.md): a 2 s scheduler tick that sends nothing unless a
 // radio is due; each radio read every `poll_interval` seconds (30 by
 // default, never below 10), every 5 s for a minute after a command, once a
 // minute while it is offline. One request at a time per radio (FsapiClient).
-// The presets are read on demand only (widget, scene action, button).
+// The presets are read on demand only (widget, catalog, scene action, button).
 // -----------------------------------------------------------------------------
 
-import { createLogger } from '@gladysassistant/integration-sdk';
+import {
+  MUSIC_PLAYBACK_STATE,
+  MUSIC_REPEAT_MODE,
+  createLogger,
+} from '@gladysassistant/integration-sdk';
+import { artworkOrigin, hostOf } from './artwork.js';
 import { normalizeConfig } from './config.js';
 import { PACING, SCAN_TIMEOUT_SECONDS, WIDGET_ACTIONS, WIDGETS } from './constants.js';
 import {
@@ -19,6 +25,7 @@ import {
   buildRadioDevice,
   featureKey,
   ids,
+  musicFeatureIds,
   parseExternalId,
   radioIdOf,
   radioOfDevice,
@@ -27,6 +34,7 @@ import {
 import { FsapiClient, FsapiError, createQueue } from './fsapi/client.js';
 import { fsapiBase, ssdpRadio, urlHost } from './fsapi/discovery.js';
 import {
+  can,
   findMode,
   findPreset,
   modesOf,
@@ -34,8 +42,21 @@ import {
   presetsOf,
   readingOf,
 } from './fsapi/model.js';
-import { DEVICE_PATH, NODES, PLAY_CONTROL, PLAY_STATUS } from './fsapi/nodes.js';
+import { DEVICE_PATH, NODES, PLAY_CAPS, PLAY_CONTROL, PLAY_STATUS } from './fsapi/nodes.js';
+import { getImage } from './http.js';
 import { T } from './i18n.js';
+import {
+  SOURCES_FOLDER,
+  fromPercent,
+  modeItems,
+  nowPlayingOf,
+  page,
+  parseMediaId,
+  presetItems,
+  searchItems,
+  sourcesFolder,
+  toPercent,
+} from './music.js';
 import { nowPlayingEvent, nowPlayingTransition } from './triggers.js';
 import { radioWidget } from './widget.js';
 
@@ -172,6 +193,8 @@ export class FrontierApp {
         /** Commands sent, and the count the last reading started after. */
         commands: 0,
         readAfter: 0,
+        /** Muted by "pause" on a source that has no pause (see silence). */
+        softPaused: false,
       };
       this.radios.set(device.external_id, state);
     }
@@ -260,7 +283,13 @@ export class FrontierApp {
     try {
       const raw = await client.readState();
       if (raw.power === 1) {
-        await this.ensureModes(state, client, raw.modeKey);
+        const modes = await this.ensureModes(state, client, raw.modeKey);
+        await client.readTrack(raw, modes?.find((m) => m.key === raw.modeKey)?.source);
+        // Unmuted on the radio itself: no longer paused. A reading started
+        // before a command says nothing about what the command did.
+        if (raw.mute === 0 && commands === state.commands) {
+          state.softPaused = false;
+        }
       }
       if (generation !== this.generation) {
         return;
@@ -323,6 +352,14 @@ export class FrontierApp {
         heartbeat: 30 * 60_000,
       })
       .catch((err) => this.logger.warn(`States of ${radio.name} failed: ${err.message}`));
+    await this.publishPlayer(
+      radio,
+      nowPlayingOf(reading, {
+        volumeMax: radio.volumeMax,
+        softPaused: state.softPaused,
+        artworkUrl: this.artworkUrlOf(radio, reading),
+      }),
+    );
     const { memory, change } = nowPlayingTransition(state.memory, reading, {
       quiet: this.now() < state.quietUntil,
     });
@@ -336,6 +373,34 @@ export class FrontierApp {
     if (shown(previous) !== shown(reading)) {
       this.refreshWidget();
     }
+  }
+
+  /** The states of the music player: the SDK publishes what changed. */
+  async publishPlayer(radio, snapshot) {
+    try {
+      const { count } = await this.gladys.publishNowPlaying(radio.externalId, snapshot, {
+        featureExternalIds: musicFeatureIds(radio.externalId),
+      });
+      return count;
+    } catch (err) {
+      this.logger.warn(`Player of ${radio.name} failed: ${err.message}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * The result of a command of the music player, one value. The player waits
+   * for it and says the radio did not respond otherwise, so it is sent even
+   * when nothing changed (51 % and 50 % are the same step of a 0-32 radio).
+   */
+  async confirmPlayer(radio, key, value) {
+    if ((await this.publishPlayer(radio, { [key]: value })) !== 0) {
+      return;
+    }
+    const id = musicFeatureIds(radio.externalId)[key] ?? ids.feature(radio.externalId, key);
+    await this.gladys
+      .publishStates([{ device_feature_external_id: id, state: Number(value) }])
+      .catch((err) => this.logger.warn(`Player of ${radio.name} failed: ${err.message}`));
   }
 
   async readFailed(radio, state, err) {
@@ -551,6 +616,106 @@ export class FrontierApp {
     }
   }
 
+  /** Undo a "pause" that was a mute, before anything is played. */
+  async unpause(t) {
+    if (t.state.softPaused) {
+      await t.client.set(NODES.MUTE, 0);
+      t.state.softPaused = false;
+      await this.showMute(t, false);
+    }
+  }
+
+  /** The radio was just muted or unmuted: both mute features say so at once. */
+  async showMute({ radio, state }, muted) {
+    if (state.reading) {
+      state.reading.mute = muted;
+    }
+    await this.publishNow([
+      {
+        device_feature_external_id: ids.feature(radio.externalId, FEATURE.MUTE),
+        state: muted ? 1 : 0,
+      },
+    ]);
+    await this.publishPlayer(radio, { mute: muted });
+  }
+
+  /** Refuse what the current source cannot do: the radio may say FS_OK and ignore it. */
+  async requireCap({ radio, state, client }, bit) {
+    const caps = await client.tryGet(NODES.PLAY_CAPS);
+    if (!can(caps, bit)) {
+      throw new Error(T.errors.notHere(radio.name, state.reading?.mode?.label));
+    }
+    return caps;
+  }
+
+  /** "Play" -> the playback state reached. In standby, it turns the radio on. */
+  async resume(t) {
+    if ((await t.client.get(NODES.POWER)) !== 1) {
+      await t.client.set(NODES.POWER, 1, { slow: true });
+      await this.unpause(t);
+      return MUSIC_PLAYBACK_STATE.BUFFERING;
+    }
+    await this.unpause(t);
+    const status = await t.client.tryGet(NODES.PLAY_STATUS);
+    if (status !== PLAY_STATUS.PLAYING) {
+      // "Play" only resumes a paused stream; a stopped one restarts with
+      // "stop" (observed by Home Assistant's integration).
+      const control = status === PLAY_STATUS.STOPPED ? PLAY_CONTROL.STOP : PLAY_CONTROL.PLAY;
+      await t.client.set(NODES.PLAY_CONTROL, control);
+    }
+    return MUSIC_PLAYBACK_STATE.PLAYING;
+  }
+
+  /**
+   * "Pause" or "stop" -> the playback state reached. A live source has no
+   * pause (DAB, FM, AUX and internet radio answer FS_FAIL), and a Pure Evoke
+   * C-F6 accepts "stop" on internet radio without stopping: the radio is then
+   * muted, and "play" gives the sound back.
+   */
+  async silence(t, wanted) {
+    const { client, state } = t;
+    if ((await client.get(NODES.POWER)) !== 1) {
+      return MUSIC_PLAYBACK_STATE.IDLE;
+    }
+    const status = await client.tryGet(NODES.PLAY_STATUS);
+    const caps = await client.tryGet(NODES.PLAY_CAPS);
+    if (wanted === MUSIC_PLAYBACK_STATE.IDLE) {
+      if (status === PLAY_STATUS.IDLE || status === PLAY_STATUS.STOPPED) {
+        return wanted; // "stop" would restart it
+      }
+      if (can(caps, PLAY_CAPS.STOP) && (await this.tryControl(client, PLAY_CONTROL.STOP))) {
+        await this.sleep(PACING.STOP_CHECK);
+        const after = await client.tryGet(NODES.PLAY_STATUS);
+        if (after === PLAY_STATUS.IDLE || after === PLAY_STATUS.STOPPED) {
+          return wanted;
+        }
+      }
+    }
+    if (status === PLAY_STATUS.PAUSED) {
+      return MUSIC_PLAYBACK_STATE.PAUSED;
+    }
+    if (can(caps, PLAY_CAPS.PAUSE) && (await this.tryControl(client, PLAY_CONTROL.PAUSE))) {
+      return MUSIC_PLAYBACK_STATE.PAUSED;
+    }
+    await client.set(NODES.MUTE, 1);
+    state.softPaused = true;
+    await this.showMute(t, true);
+    return MUSIC_PLAYBACK_STATE.PAUSED;
+  }
+
+  /** A transport command -> false when the radio refuses it. */
+  async tryControl(client, control) {
+    try {
+      await client.set(NODES.PLAY_CONTROL, control);
+      return true;
+    } catch (err) {
+      if (err instanceof FsapiError && err.code === 'status') {
+        return false;
+      }
+      throw err;
+    }
+  }
+
   async modesOf(state, client) {
     return (await this.ensureModes(state, client, null)) ?? [];
   }
@@ -580,31 +745,38 @@ export class FrontierApp {
     switch (key) {
       case FEATURE.POWER: {
         const on = Number(value) === 1 ? 1 : 0;
-        await this.command(t, () => t.client.set(NODES.POWER, on, { slow: true }));
+        await this.command(t, async () => {
+          await t.client.set(NODES.POWER, on, { slow: true });
+          if (on) {
+            await this.unpause(t);
+          }
+        });
         await this.publishNow([state(FEATURE.POWER, on)]);
+        if (!on) {
+          // The player does not show the station until the next reading.
+          const off = { online: true, power: false };
+          await this.publishPlayer(t.radio, nowPlayingOf(off, { volumeMax: t.radio.volumeMax }));
+        }
         return;
       }
       case FEATURE.VOLUME: {
-        const volume = Math.max(0, Math.min(t.radio.volumeMax, Math.round(Number(value) || 0)));
-        await this.command(t, () => t.client.set(NODES.VOLUME, volume), { quiet: false });
-        await this.publishNow([state(FEATURE.VOLUME, volume)]);
+        await this.setVolume(t, Math.round(Number(value) || 0));
+        return;
+      }
+      case FEATURE.MUSIC_VOLUME: {
+        await this.setVolume(t, fromPercent(value, t.radio.volumeMax));
         return;
       }
       case FEATURE.MUTE: {
         // Gladys renders VOLUME_MUTE as a button: each press toggles.
-        const muted = await this.command(
+        await this.setMute(
           t,
-          async () => {
-            const current = t.state.reading?.mute ?? (await t.client.tryGet(NODES.MUTE)) === 1;
-            await t.client.set(NODES.MUTE, current ? 0 : 1);
-            return !current;
-          },
-          { quiet: false },
+          async () => !(t.state.reading?.mute ?? (await t.client.tryGet(NODES.MUTE)) === 1),
         );
-        if (t.state.reading) {
-          t.state.reading.mute = muted;
-        }
-        await this.publishNow([state(FEATURE.MUTE, muted ? 1 : 0)]);
+        return;
+      }
+      case FEATURE.MUSIC_MUTE: {
+        await this.setMute(t, async () => Number(value) === 1);
         return;
       }
       case FEATURE.MODE: {
@@ -616,26 +788,99 @@ export class FrontierApp {
         return;
       }
       case FEATURE.PLAY:
+        await this.setPlayback(t, MUSIC_PLAYBACK_STATE.PLAYING);
+        return;
       case FEATURE.PAUSE:
+        await this.setPlayback(t, MUSIC_PLAYBACK_STATE.PAUSED);
+        return;
+      case FEATURE.PLAYBACK_STATE:
+        await this.setPlayback(t, Number(value));
+        return;
       case FEATURE.NEXT:
       case FEATURE.PREVIOUS: {
-        let control = {
-          [FEATURE.PLAY]: PLAY_CONTROL.PLAY,
-          [FEATURE.PAUSE]: PLAY_CONTROL.PAUSE,
-          [FEATURE.NEXT]: PLAY_CONTROL.NEXT,
-          [FEATURE.PREVIOUS]: PLAY_CONTROL.PREVIOUS,
-        }[key];
-        // "Play" only resumes a paused stream; a stopped one restarts with
-        // "stop" (observed by Home Assistant's integration).
-        if (key === FEATURE.PLAY && t.state.reading?.status === PLAY_STATUS.STOPPED) {
-          control = PLAY_CONTROL.STOP;
-        }
-        await this.command(t, () => t.client.set(NODES.PLAY_CONTROL, control));
+        const [bit, control] =
+          key === FEATURE.NEXT
+            ? [PLAY_CAPS.NEXT, PLAY_CONTROL.NEXT]
+            : [PLAY_CAPS.PREVIOUS, PLAY_CONTROL.PREVIOUS];
+        await this.command(t, async () => {
+          await this.requireCap(t, bit);
+          await t.client.set(NODES.PLAY_CONTROL, control);
+        });
+        return;
+      }
+      case FEATURE.SHUFFLE: {
+        const shuffle = Number(value) === 1 ? 1 : 0;
+        await this.command(t, async () => {
+          await this.requireCap(t, PLAY_CAPS.SHUFFLE);
+          await t.client.set(NODES.SHUFFLE, shuffle);
+        });
+        await this.confirmPlayer(t.radio, 'shuffle', shuffle);
+        return;
+      }
+      case FEATURE.REPEAT: {
+        const repeat = await this.command(t, async () => {
+          const caps = await this.requireCap(t, PLAY_CAPS.REPEAT);
+          // The player goes round off, all, one: a source without "repeat
+          // one" goes back to off, or its button would be stuck on an error.
+          const one = Number(value) === MUSIC_REPEAT_MODE.ONE;
+          const mode = one && !can(caps, PLAY_CAPS.REPEAT_ONE) ? MUSIC_REPEAT_MODE.OFF : value;
+          await t.client.set(NODES.REPEAT, Number(mode));
+          return Number(mode);
+        });
+        await this.confirmPlayer(t.radio, 'repeat', repeat);
+        return;
+      }
+      case FEATURE.POSITION: {
+        const position = Math.max(0, Math.round(Number(value) || 0));
+        await this.command(t, async () => {
+          await this.requireCap(t, PLAY_CAPS.SEEK);
+          await t.client.set(NODES.POSITION, position * 1000);
+        });
+        await this.publishPlayer(t.radio, { position });
         return;
       }
       default:
         throw new Error(T.errors.readOnly(key));
     }
+  }
+
+  /** Play, pause or stop, and say what the radio really did. */
+  async setPlayback(t, wanted) {
+    const reached = await this.command(t, () =>
+      wanted === MUSIC_PLAYBACK_STATE.PLAYING ? this.resume(t) : this.silence(t, wanted),
+    );
+    await this.confirmPlayer(t.radio, 'playback_state', reached);
+    this.refreshWidget();
+  }
+
+  /** Set the volume, on the scale of the radio; both volume features follow. */
+  async setVolume(t, wanted) {
+    const volume = Math.max(0, Math.min(t.radio.volumeMax, wanted));
+    await this.command(t, () => t.client.set(NODES.VOLUME, volume), { quiet: false });
+    await this.publishNow([
+      {
+        device_feature_external_id: ids.feature(t.radio.externalId, FEATURE.VOLUME),
+        state: volume,
+      },
+    ]);
+    await this.confirmPlayer(t.radio, 'volume', toPercent(volume, t.radio.volumeMax));
+  }
+
+  /** Mute or unmute (`wanted` resolves which); both mute features follow. */
+  async setMute(t, wanted) {
+    const muted = await this.command(
+      t,
+      async () => {
+        const mute = await wanted();
+        await t.client.set(NODES.MUTE, mute ? 1 : 0);
+        return mute;
+      },
+      { quiet: false },
+    );
+    // A mute asked for is a mute, not a pause.
+    t.state.softPaused = false;
+    await this.showMute(t, muted);
+    await this.confirmPlayer(t.radio, 'mute', muted);
   }
 
   /** A mode the radio lets select (not "DMR", the remote playback), else an error. */
@@ -655,6 +900,7 @@ export class FrontierApp {
       const mode = this.selectableMode(modes, query);
       await this.ensurePower(t.client);
       await t.client.set(NODES.MODE, mode.key, { slow: true });
+      await this.unpause(t);
       return mode;
     });
   }
@@ -700,6 +946,7 @@ export class FrontierApp {
         );
       }
       await t.client.selectPreset(preset.key);
+      await this.unpause(t);
       return { preset: preset.number, preset_name: preset.name, mode: mode?.label ?? '' };
     });
   }
@@ -722,7 +969,7 @@ export class FrontierApp {
     return {
       online: Boolean(r.online),
       power: on,
-      playing: on && Boolean(r.playing),
+      playing: on && Boolean(r.playing) && !t.state.softPaused,
       mode: on ? (r.mode?.label ?? '') : '',
       source: on ? (r.mode?.source ?? 'other') : '',
       name: on ? r.name : '',
@@ -733,6 +980,122 @@ export class FrontierApp {
       volume: on && r.volume !== null ? r.volume : null,
       artwork_url: on ? r.graphic : '',
     };
+  }
+
+  // --- Music player: the catalog and the artwork -------------------------------------
+
+  /**
+   * The current source and its presets. The radios read them in standby too:
+   * a scene can be written while the radio is off.
+   */
+  async currentPresets({ state, client }) {
+    const mode = await this.currentMode(state, client);
+    if (!mode) {
+      return { mode, presets: [] };
+    }
+    try {
+      return { mode, presets: await this.presetsFor(state, client, mode.id) };
+    } catch (err) {
+      if (err instanceof FsapiError && err.code === 'status') {
+        return { mode, presets: state.presets.get(mode.id)?.list ?? [] };
+      }
+      throw err;
+    }
+  }
+
+  /** What the catalog knows: only the presets of the current source can be read. */
+  async catalog(t) {
+    const { mode: current, presets } = await this.currentPresets(t);
+    const known = new Map([...t.state.presets].map(([modeId, { list }]) => [modeId, list]));
+    if (current) {
+      known.set(current.id, presets);
+    }
+    const modes = t.state.modes ?? [];
+    const itemsOf = (mode) => (mode ? presetItems(mode, known.get(mode.id) ?? []) : []);
+    return { current, modes, itemsOf };
+  }
+
+  /** Run a catalog read; its errors are shown in the player. */
+  async readCatalog(device, job) {
+    const t = this.target(device?.external_id);
+    try {
+      return await job(await this.catalog(t));
+    } catch (err) {
+      throw this.commandError(t.radio, err);
+    }
+  }
+
+  /** The root: the presets of the current source, then the folder of the sources. */
+  browseMusic(device, { parentId = null, offset, limit } = {}) {
+    return this.readCatalog(device, ({ current, modes, itemsOf }) => {
+      if (parentId === null) {
+        return page([...itemsOf(current), sourcesFolder()], { offset, limit });
+      }
+      if (parentId === SOURCES_FOLDER) {
+        return page(
+          modeItems(modes, (mode) => itemsOf(mode).length > 0),
+          { offset, limit },
+        );
+      }
+      const parent = parseMediaId(parentId);
+      const mode = parent?.kind === 'mode' && modes.find((m) => m.id === parent.modeId);
+      if (!mode) {
+        throw new Error(T.errors.unknownMedia);
+      }
+      return page(itemsOf(mode), { offset, limit });
+    });
+  }
+
+  searchMusic(device, request) {
+    return this.readCatalog(device, ({ current, modes, itemsOf }) => {
+      const others = modes.filter((mode) => mode.id !== current?.id);
+      const items = [current, ...others].flatMap(itemsOf);
+      return { items: searchItems([...items, ...modeItems(modes)], request) };
+    });
+  }
+
+  /** Play an item of the catalog (the player, or the "play music" scene action). */
+  async playMedia(device, media) {
+    const wanted = parseMediaId(media?.id);
+    if (wanted?.kind === 'preset') {
+      await this.playPreset({
+        radio: device?.external_id,
+        preset: String(wanted.number),
+        mode: wanted.modeId,
+      });
+    } else if (wanted?.kind === 'mode') {
+      await this.setMode({ radio: device?.external_id, mode: wanted.modeId });
+    } else {
+      throw new Error(T.errors.unknownMedia);
+    }
+  }
+
+  /** The address of the artwork, null when there is none or it may not be read. */
+  artworkUrlOf(radio, reading) {
+    if (!reading?.graphic) {
+      return null;
+    }
+    const origin = artworkOrigin(reading.graphic, [radio.host]);
+    const allowed = origin === 'radio' || (origin === 'internet' && this.config.internetArtwork);
+    return allowed ? reading.graphic : null;
+  }
+
+  /** The bytes behind an artwork key, in base64 (Gladys asks, then caches an hour). */
+  async getArtwork(key) {
+    const url = this.gladys.artworkUrls.get(key);
+    const hosts = this.createdRadios().map((device) => radioOfDevice(device).host);
+    const origin = url && artworkOrigin(url, hosts);
+    let bytes;
+    if (origin === 'radio') {
+      // Through the queue of the radio: one request at a time, images too.
+      const client = this.newClient(url, hostOf(new URL(url)));
+      bytes = await client.exclusive(() => getImage(url, { internet: false }), 0);
+    } else if (origin === 'internet' && this.config.internetArtwork) {
+      bytes = await getImage(url);
+    } else {
+      throw new Error(T.errors.unknownArtwork);
+    }
+    return bytes.toString('base64');
   }
 
   // --- Widget ----------------------------------------------------------------------
@@ -763,6 +1126,7 @@ export class FrontierApp {
         reading,
         offline: state.offline,
         pinRefused: state.pinRefused,
+        softPaused: state.softPaused,
         presets: state.shownPresets,
       },
       language: language === 'fr' ? 'fr' : 'en',

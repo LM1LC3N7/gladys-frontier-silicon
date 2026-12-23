@@ -2,7 +2,7 @@
 
 ## Before announcing
 
-- [ ] Test on a real Gladys 5.1+ with at least one radio (testers wanted on
+- [ ] Test on a real Gladys 5.3+ with at least one radio (testers wanted on
       the forum): discovery by SSDP, a typed address, every command, the
       widget, the three scene actions, the trigger during an evening of
       internet radio and of DAB.
@@ -13,22 +13,21 @@
 
 ## To confirm (built blind)
 
-- [ ] The SSDP answer: is `ST` one of the two declared targets
-      (`undok:fsapi:1`, `fs_reference:fsapi:1`) on older and newer radios?
-      Does the core send one M-SEARCH per declared `st` and merge them?
-      Does the LOCATION point to a description holding `<webfsapi>` (port
-      8080 `dd.xml`, or `/device`)?
-- [ ] `play.status` on DAB and FM: 2 (playing) while tuned, or 0 (idle)?
-      The playback state feature relies on it.
+Confirmed on a Pure Evoke C-F6 (firmware 2.9.10) on 2026-12-23: the SSDP
+answer (its own target, LOCATION on `/device`), `play.status` 2 on DAB, FM,
+AUX and internet radio, pause and stop, a preset of another source (the 1 s
+pause after the mode is enough), the presets in standby, power on from
+standby. Still open, on this radio or on others:
+
+- [ ] Spotify, files and CD while they really play: `duration`, `position`,
+      seek (cap 256), shuffle, repeat, the artwork address.
+- [ ] A radio that has no `play.caps`: pause is tried, then mutes.
+- [ ] Does a volume change unmute a radio paused by a mute?
 - [ ] `play.info.text` on DAB: how often the scrolling text changes (the
       `track` events), and whether `artist` / `album` are filled on
       internet radio or only on Spotify / the music player.
 - [ ] `netRemote.nav.state = 1` while the user browses the radio's own
       menu: does reading the presets disturb it?
-- [ ] Selecting a preset of another mode: is the mode switch + 1 s pause
-      enough, or does the radio need longer before `nav.presets`?
-- [ ] Pause on internet radio (live streams): FS_FAIL, or a real pause? Next
-      / previous on DAB and FM (afsapi's recording: FS_FAIL in standby).
 - [ ] The radios that drop off the network in standby: does a command
       (power on) ever reach them, or only the remote / the knob?
 - [ ] `netRemote.sys.info.radioId` on every model (else the MAC is the id).
@@ -38,16 +37,20 @@
 ## Ideas
 
 - `GET_MULTIPLE` (one request for all the "now playing" nodes) where the
-  firmware supports it, with a fallback to single GETs.
-- The station artwork (`graphicUri`) as the widget image, fetched by the
-  integration (needs care: an address chosen by the radio's stream).
+  firmware supports it (404 on a Pure Evoke C-F6), with a fallback to single
+  GETs.
+- The station artwork in the "Internet radio" widget too (`src/artwork.js`).
+- Previous / next on internet radio: the previous / next preset?
 - The equalizer presets and the sleep timer (`sys.caps.eqPresets`,
   `sys.sleep`), an alarm clock view.
-- Browsing the radio's menus (`nav.list`) from a widget form.
+- Browsing the radio's menus (`nav.list`) and searching its directory
+  (`nav.searchTerm`) from the library of the music player.
 - A per-radio PIN when several radios have different PINs.
 - An SSDP scan when a created radio stays offline, to follow a new address
   without a manual Discovery.
 
 ## Decisions
 
+- 2026-12-23 — Artwork from the internet: an option, off by default (the integration stays local only unless the user says so).
+- 2026-12-23 — Gladys 5.3 minimum: the `music` field of the manifest is refused before.
 - 2026-12-08 — Logo: not taken; https://www.frontiersmart.com/ shows a header logo but the site answers 403 (Cloudflare) to a download and the real file URL is not readable, so no logo file could be fetched from the official site (to retry later); holder read in the footer: Frontier Smart Technologies Ltd (No. 04213838).

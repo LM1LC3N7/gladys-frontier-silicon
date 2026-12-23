@@ -13,8 +13,8 @@
 import { HTTP_TIMEOUT, LIST_PAGE, MAX_LIST_ITEMS, SLOW_TIMEOUT, SPACING } from '../constants.js';
 import { HttpError, getText } from '../http.js';
 import { parseDescription } from './discovery.js';
-import { parseAnswer } from './model.js';
-import { NODES, NOW_NODES, STATUS } from './nodes.js';
+import { can, hasTrack, parseAnswer } from './model.js';
+import { NODES, NOW_NODES, PLAY_CAPS, STATUS } from './nodes.js';
 
 /**
  * A failed call. `code`:
@@ -195,6 +195,29 @@ export class FsapiClient {
       for (const [key, node] of Object.entries(NOW_NODES)) {
         raw[key] = await this.tryGet(node);
       }
+    }
+    return raw;
+  }
+
+  /**
+   * What only some sources have, added to a poll: the length and position of
+   * a track, the shuffle and repeat modes. Not one request on a live radio.
+   */
+  async readTrack(raw, source) {
+    if (raw.power !== 1) {
+      return raw;
+    }
+    if (hasTrack(raw.caps, source)) {
+      raw.duration = await this.tryGet(NODES.INFO_DURATION);
+      if (raw.duration > 0) {
+        raw.position = await this.tryGet(NODES.POSITION);
+      }
+    }
+    if (raw.caps !== null && can(raw.caps, PLAY_CAPS.SHUFFLE)) {
+      raw.shuffle = await this.tryGet(NODES.SHUFFLE);
+    }
+    if (raw.caps !== null && can(raw.caps, PLAY_CAPS.REPEAT)) {
+      raw.repeat = await this.tryGet(NODES.REPEAT);
     }
     return raw;
   }

@@ -19,11 +19,16 @@ export const NODES = {
   WIRED_MAC: 'netRemote.sys.net.wired.macAddress',
   PLAY_STATUS: 'netRemote.play.status',
   PLAY_CONTROL: 'netRemote.play.control',
+  PLAY_CAPS: 'netRemote.play.caps',
+  POSITION: 'netRemote.play.position',
+  SHUFFLE: 'netRemote.play.shuffle',
+  REPEAT: 'netRemote.play.repeat',
   INFO_NAME: 'netRemote.play.info.name',
   INFO_TEXT: 'netRemote.play.info.text',
   INFO_ARTIST: 'netRemote.play.info.artist',
   INFO_ALBUM: 'netRemote.play.info.album',
   INFO_GRAPHIC: 'netRemote.play.info.graphicUri',
+  INFO_DURATION: 'netRemote.play.info.duration',
   NAV_STATE: 'netRemote.nav.state',
   PRESETS: 'netRemote.nav.presets',
   SELECT_PRESET: 'netRemote.nav.action.selectPreset',
@@ -35,6 +40,7 @@ export const NOW_NODES = {
   mute: NODES.MUTE,
   modeKey: NODES.MODE,
   status: NODES.PLAY_STATUS,
+  caps: NODES.PLAY_CAPS,
   name: NODES.INFO_NAME,
   text: NODES.INFO_TEXT,
   artist: NODES.INFO_ARTIST,
@@ -69,6 +75,25 @@ export const PLAY_STATUS = {
 export const PLAY_CONTROL = { STOP: 0, PLAY: 1, PAUSE: 2, NEXT: 3, PREVIOUS: 4 };
 
 /**
+ * netRemote.play.caps, a bit mask: what the current source accepts. It tells
+ * the truth where the writes do not (Pure Evoke C-F6: internet radio answers
+ * FS_OK to a shuffle, a repeat or a stop, and ignores them).
+ */
+export const PLAY_CAPS = {
+  PAUSE: 1 << 0,
+  STOP: 1 << 1,
+  NEXT: 1 << 2,
+  PREVIOUS: 1 << 3,
+  SHUFFLE: 1 << 6,
+  REPEAT: 1 << 7,
+  SEEK: 1 << 8,
+  REPEAT_ONE: 1 << 16,
+};
+
+/** netRemote.play.repeat (the values of Gladys' MUSIC_REPEAT_MODE). */
+export const REPEAT = { OFF: 0, ALL: 1, ONE: 2 };
+
+/**
  * Mode ids seen in the field -> the family exposed to the scenes. The ids
  * differ between firmwares (Bluetooth is "SMTDEV" on some), hence the label
  * fallback in sourceOf() (src/fsapi/model.js).
@@ -89,11 +114,13 @@ export const MODE_FAMILIES = {
   CD: 'music_player',
 };
 
-/** The SSDP search targets the Frontier Silicon radios answer. */
-export const SSDP_TARGETS = [
-  'urn:schemas-frontier-silicon-com:undok:fsapi:1',
-  'urn:schemas-frontier-silicon-com:fs_reference:fsapi:1',
-];
+/**
+ * The SSDP search target. The radios answer their own target only, and it
+ * names the brand: `undok:fsapi:1`, `fs_reference:fsapi:1`, `pure_308:fsapi:1`
+ * on a Pure Evoke C-F6... Gladys searches the first declared `st` and nothing
+ * else, so the search asks everybody and ssdpRadio() keeps the radios.
+ */
+export const SSDP_TARGET = 'ssdp:all';
 
 /** Paths tried on a radio when the description gives no FSAPI address. */
 export const DEVICE_PATH = '/device';

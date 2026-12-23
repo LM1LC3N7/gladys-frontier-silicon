@@ -59,6 +59,12 @@ export function radioState(overrides = {}) {
     artist: '',
     album: '',
     graphic: '',
+    caps: 2060, // next, previous, add a preset: DAB and FM on a Pure Evoke C-F6
+    duration: 0,
+    position: 0,
+    shuffle: 0,
+    repeat: 0,
+    ignoresStop: false, // internet radio on the same Pure: FS_OK, and it plays on
     navState: 0,
     modes: MODES,
     // Preset names per mode key, with the padding the radios add.
@@ -86,6 +92,11 @@ const GETTERS = {
   'netRemote.play.info.artist': (s) => s.artist,
   'netRemote.play.info.album': (s) => s.album,
   'netRemote.play.info.graphicUri': (s) => s.graphic,
+  'netRemote.play.info.duration': (s) => s.duration,
+  'netRemote.play.position': (s) => s.position,
+  'netRemote.play.caps': (s) => s.caps,
+  'netRemote.play.shuffle': (s) => s.shuffle,
+  'netRemote.play.repeat': (s) => s.repeat,
   'netRemote.nav.state': (s) => s.navState,
 };
 
@@ -116,6 +127,7 @@ function setNode(node, value, s) {
   const n = Number(value);
   switch (node) {
     case 'netRemote.sys.power':
+      s.mute = n && !s.power ? 0 : s.mute; // turning on unmutes
       s.power = n ? 1 : 0;
       return 'FS_OK';
     case 'netRemote.sys.audio.volume':
@@ -144,8 +156,23 @@ function setNode(node, value, s) {
       return 'FS_OK';
     }
     case 'netRemote.play.control':
-      if (!s.power || n === 3 || n === 4) return 'FS_FAIL';
-      s.status = n === 2 ? 3 : 2;
+      // stop, play (always accepted), pause, next, previous -> the bit of caps
+      if (!s.power || (n !== 1 && !(s.caps & [2, 0, 1, 4, 8][n]))) return 'FS_FAIL';
+      if (n === 0) {
+        if (!s.ignoresStop) s.status = s.status === 6 ? 2 : 6;
+      } else if (n <= 2) {
+        s.status = n === 2 ? 3 : 2;
+      }
+      return 'FS_OK';
+    case 'netRemote.play.shuffle':
+      if (s.caps & 64) s.shuffle = n;
+      return 'FS_OK'; // accepted, and ignored, where the source has no shuffle
+    case 'netRemote.play.repeat':
+      if (s.caps & 128) s.repeat = n;
+      return 'FS_OK';
+    case 'netRemote.play.position':
+      if (!(s.caps & 256)) return 'FS_FAIL';
+      s.position = n;
       return 'FS_OK';
     default:
       return 'FS_NODE_DOES_NOT_EXIST';

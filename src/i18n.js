@@ -39,6 +39,10 @@ export const T = {
     unknownPreset: (query, presets) =>
       `No preset "${query}" in this mode; presets: ${presets.join(', ') || 'none'}`,
     refused: (name, message) => `${name} refused the command (${message})`,
+    notHere: (name, mode) =>
+      mode ? `${name} cannot do this in ${mode}` : `${name} cannot do this now`,
+    unknownMedia: 'Unknown media: pick a preset or a source of this radio',
+    unknownArtwork: 'Unknown artwork',
   },
   test: {
     none: {
