@@ -22,6 +22,12 @@ gladys.onDeviceDeleted((device) => app.deviceDeleted(device));
 // --- Commands (power, volume, mute, source, transport) ---------------------------
 gladys.onSetValue((device, feature, value) => app.setValue(device, feature, value));
 
+// --- Music player (Gladys 5.3+): the catalog and the artwork ----------------------
+gladys.onMusicBrowse((device, request) => app.browseMusic(device, request));
+gladys.onMusicSearch((device, request) => app.searchMusic(device, request));
+gladys.onMusicPlay((device, media) => app.playMedia(device, media));
+gladys.onMusicGetArtwork((key) => app.getArtwork(key));
+
 // --- Scene actions --------------------------------------------------------------
 gladys.onSceneAction(SCENE_ACTIONS.PLAY_PRESET, (fields) => app.playPreset(fields));
 gladys.onSceneAction(SCENE_ACTIONS.SET_MODE, (fields) => app.setMode(fields));

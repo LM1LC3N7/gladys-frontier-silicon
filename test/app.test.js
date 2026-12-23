@@ -65,6 +65,10 @@ async function setup({ config = {}, devices = [created()], radios, ssdp = [] } =
   gladys.onWidgetAction(WIDGETS.RADIO, (key, params, context) =>
     app.widgetAction(WIDGETS.RADIO, key, params, context),
   );
+  gladys.onMusicBrowse((device, request) => app.browseMusic(device, request));
+  gladys.onMusicSearch((device, request) => app.searchMusic(device, request));
+  gladys.onMusicPlay((device, media) => app.playMedia(device, media));
+  gladys.onMusicGetArtwork((key) => app.getArtwork(key));
   gladys.onAction(ACTIONS.TEST, () => app.testConnection());
   gladys.onAction(ACTIONS.PRESETS, (fields) => app.listPresets(fields));
   await gladys.connect();
@@ -148,12 +152,13 @@ test('a created radio is read at start: states, no event, the pace of the polls'
   assert.equal(gladys.fake.sceneEvents.length, 0, 'the first reading fires nothing');
   assert.match(gladys.fake.connectionStatus.message.en, /1 radio answers/);
   const first = fake.fsapi().filter((c) => !c.includes('friendlyName'));
-  assert.deepEqual(first.slice(0, 11), [
+  assert.deepEqual(first.slice(0, 12), [
     'GET netRemote.sys.power',
     'GET netRemote.sys.audio.volume',
     'GET netRemote.sys.audio.mute',
     'GET netRemote.sys.mode',
     'GET netRemote.play.status',
+    'GET netRemote.play.caps',
     'GET netRemote.play.info.name',
     'GET netRemote.play.info.text',
     'GET netRemote.play.info.artist',
@@ -165,7 +170,7 @@ test('a created radio is read at start: states, no event, the pace of the polls'
   await advance(10_000);
   assert.equal(fake.calls.length, 0, 'nothing before the 30 s');
   await advance(20_000);
-  assert.equal(fake.fsapi().length, 10, 'one poll, the modes are kept');
+  assert.equal(fake.fsapi().length, 11, 'one poll, the modes are kept');
   // In standby, a poll is one request.
   radio.state.power = 0;
   fake.reset();
@@ -225,9 +230,11 @@ test('commands: power, volume, mute toggle, source, transport; then a fast read-
   assert.equal(radio.state.mode, MODE_KEYS.FM);
   assert.equal(gladys.fake.lastState(f('mode')), 'FM');
   radio.state.status = 6; // stopped: "play" restarts with 0
+  radio.state.caps = 2050;
   await advance(PACING.SETTLE);
   await gladys.fake.setValue(d, feature('play'), 1);
   assert.ok(fake.fsapi().includes('SET netRemote.play.control=0'));
+  radio.state.caps = 2060;
   await gladys.fake.setValue(d, feature('power'), 0);
   assert.equal(radio.state.power, 0);
   assert.equal(gladys.fake.lastState(f('power')), 0);

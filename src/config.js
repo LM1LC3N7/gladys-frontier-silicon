@@ -9,6 +9,7 @@ import { DEFAULT_PIN, MAX_HOSTS } from './constants.js';
 export const DEFAULTS = {
   hosts: '',
   poll_interval: 30,
+  internet_artwork: false,
 };
 
 export const BOUNDS = { poll_interval: { min: 10, max: 300 } };
@@ -69,5 +70,7 @@ export function normalizeConfig(raw = {}) {
     hosts,
     invalidHosts: invalid,
     pollInterval: number(raw.poll_interval, DEFAULTS.poll_interval, BOUNDS.poll_interval),
+    // Off unless the user said yes: the integration is local only by default.
+    internetArtwork: raw.internet_artwork === true,
   };
 }

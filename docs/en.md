@@ -6,15 +6,18 @@ Frontier Silicon module: Roberts, Hama, Medion, Revo, Lenco, Auna and many
 others, usually the ones the **UNDOK** app controls. Everything stays on
 your local network: no account, no cloud.
 
-**Testers wanted**: this first version was written without a radio at hand,
-from the protocol as the Home Assistant integration uses it. Tell us on the
-forum what works on your model, and what does not.
+**Testers wanted**: the integration was checked on a Pure Evoke C-F6; the
+other models follow the protocol as the Home Assistant integration uses it.
+Tell us on the forum what works on your model, and what does not.
+
+Gladys 5.3 or later is required.
 
 ## What you get
 
 | Surface                      | Content                                                                                                                                                                                                        |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One device per **radio**     | power, volume (the radio's own scale, 0-32 on most models), mute, source (DAB, FM, internet radio, Spotify, Bluetooth, AUX… as the radio lists them), play, pause, previous, next, playback state, now playing |
+| Music player                 | the **Music** widget of Gladys: station or title, artist, album, artwork, play and pause, previous, next, shuffle, repeat, volume, and the library (presets and sources)                                       |
 | Scene trigger                | **now playing changed**: the radio started playing, changed station or source, or its title changed; filter on the radio, on "station" or "title", on the source                                               |
 | Scene actions                | **play a preset** (its number on the radio or its name, optionally in another source first), **change the source**, **now playing** (station, text, artist, album, volume…)                                    |
 | Dashboard widget             | **Internet radio**: now playing, volume, power, and the presets as buttons                                                                                                                                     |
@@ -31,12 +34,48 @@ forum what works on your model, and what does not.
 3. The **PIN**: the radios ship with 1234; leave the field empty in that
    case. If you changed it (menu Settings > Network > NetRemote PIN setup),
    type it here.
-4. Put the **Internet radio** widget on a dashboard and pick a radio.
+4. Put the **Music** widget or the **Internet radio** widget on a dashboard and
+   pick a radio.
+
+A radio added with an earlier version? Open **Discovery**, scan, then press
+**Update** on the radio: it gets the features of the music player, and your
+scenes are kept.
 
 Each radio is read every 30 seconds (option **Refresh interval**), every 5
 seconds for a minute after a command. Some models leave the network in
 standby: they show as **offline** (and off) and are tried again once a
 minute, quietly.
+
+## Music player
+
+The **Music** widget of Gladys drives the radio like a player:
+
+- **What plays**: on a station, the title is the station and the line below
+  what it broadcasts; on Spotify or when playing files, the title, the
+  artist, the album and the progress.
+- **Play and pause**: a live source (internet radio, DAB, FM, AUX) has no
+  pause; Gladys then mutes the radio, and **play** gives the sound back. The
+  radio keeps receiving the station meanwhile. On a radio in standby, **play**
+  turns it on.
+- **Previous, next, shuffle, repeat, seek**: depending on the source. On DAB
+  and FM, previous and next look for another station; internet radio has
+  neither. A command the source does not have shows an error.
+- **Every internet radio station**: when the radio is on its internet radio
+  source, the folder named after that source (**Internet radio** for instance)
+  opens its menus (by country, by genre, popular stations...), and the search
+  also finds the stations of its directory. These menus can only be read with
+  the radio on and on that source. Opening a folder does not change what you
+  listen to.
+- **Library and search**: the presets of the current source, and the
+  **Sources** folder. The radio only gives the presets of its current source:
+  those of the others show up once you have been there.
+- **Artwork**: station logos and album covers are usually on the internet. They
+  only show if you turn on **Show artwork from the internet** in the
+  configuration.
+
+The scene action that plays music on a speaker plays a preset, a station or a
+source of this library. For a scene, prefer a preset: a station can change its
+name or leave the directory. The radios have no queue.
 
 ## Scenes
 
@@ -61,6 +100,9 @@ minute, quietly.
   `{{<step>.<action>.<key>}}`, for instance `{{0.0.summary}}` when this
   action is the first of the scene).
 
+The playback state is 0 when paused, 1 when playing, 2 when stopped or in
+standby, 3 while loading.
+
 The generic **Control a device** scene action also drives the power, the
 volume, the source and the transport buttons. **Mute** is shown by Gladys as
 a button: each press switches the mute on or off.
@@ -69,7 +111,7 @@ a button: each press switches the mute on or off.
 
 - No session is opened on the radio: the UNDOK app keeps working next to
   Gladys (a session would kick it out, the radios allow only one).
-- The presets are read only when needed (the widget, a scene, the button),
+- The presets are read only when needed (a widget, a scene, the button),
   never in the background: reading them puts the radio in "navigation" mode,
   as the UNDOK app does.
 - The radios answer one request at a time: Gladys never sends two at once,
@@ -80,6 +122,9 @@ a button: each press switches the mute on or off.
 - **No radio in Discovery**: the scan needs a network that lets multicast
   through (no VLAN between Gladys and the radio); type the address of the
   radio in the configuration instead. Check that the radio answers: **Test the radios**.
+- **"No value recorded"** in the device list: for play and pause, update the
+  radio in Discovery (see above). Previous and next only show as buttons in
+  the **Music** widget.
 - **"refused the PIN"**: set the radio's PIN in the configuration.
 - **Offline**: the radio is unplugged, in deep standby (some models turn
   their Wi-Fi off; look for a "network standby" or "keep network connected"
@@ -90,6 +135,8 @@ a button: each press switches the mute on or off.
 ## Privacy
 
 The integration only talks to your radios, on your local network. Nothing
-leaves your home.
+leaves your home, unless you turn on **Show artwork from the internet**: it
+then downloads the images from the address the radio gives, and the server
+hosting them sees your public address and the image asked for.
 
 Frontier Silicon and its logo are trademarks of Frontier Smart Technologies Ltd. This integration is unofficial and is not affiliated with, endorsed or sponsored by Frontier Smart Technologies Ltd.

@@ -17,7 +17,7 @@ import {
   WIDGETS,
 } from '../src/constants.js';
 import { FEATURE, buildRadioDevice } from '../src/devices.js';
-import { SSDP_TARGETS } from '../src/fsapi/nodes.js';
+import { SSDP_TARGET } from '../src/fsapi/nodes.js';
 import { nowPlayingEvent } from '../src/triggers.js';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -43,7 +43,7 @@ function* texts(node, path = '') {
 test('the store basics', () => {
   assert.equal(manifest.manifest_version, 1);
   assert.equal(manifest.type, 'device');
-  assert.match(manifest.gladys_version, />=5\.1\.0/);
+  assert.match(manifest.gladys_version, />=5\.3\.0/);
   assert.equal(
     manifest.docker_image,
     `ghcr.io/lm1lc3n7/gladys-frontier-silicon:${manifest.version}`,
@@ -67,11 +67,8 @@ test('every text is bilingual', () => {
   }
 });
 
-test('discovery asks the core for the SSDP targets of the radios', () => {
-  assert.deepEqual(
-    manifest.network_discovery,
-    SSDP_TARGETS.map((st) => ({ type: 'ssdp', st })),
-  );
+test('discovery searches one SSDP target: Gladys ignores the others', () => {
+  assert.deepEqual(manifest.network_discovery, [{ type: 'ssdp', st: SSDP_TARGET }]);
   assert.ok(index.includes('onScanRequest('));
 });
 
@@ -84,6 +81,14 @@ test('the configuration matches the code', () => {
   assert.equal(fields.poll_interval.max, BOUNDS.poll_interval.max);
   assert.equal(fields.pin.type, 'secret');
   assert.equal(fields.pin.default, undefined, 'a secret takes no default (1234 in the code)');
+});
+
+test('the music player: what the manifest declares has its handler', () => {
+  assert.deepEqual(manifest.music, { browse: true, search: true, queue: false, append: false });
+  for (const handler of ['Browse', 'Search', 'Play', 'GetArtwork']) {
+    assert.ok(index.includes(`onMusic${handler}(`), handler);
+  }
+  assert.ok(!index.includes('onMusicQueue'), 'FSAPI has no queue');
 });
 
 test('the keys of the manifest are the keys of the code', () => {
