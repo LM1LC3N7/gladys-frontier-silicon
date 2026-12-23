@@ -14,6 +14,12 @@ export const DEFAULT_PIN = '1234';
  * 5 s now and then (measured on a Pure Evoke C-F6): not a reason to give up.
  */
 export const HTTP_TIMEOUT = 8_000;
+/**
+ * One answer in thirteen stalls for 5 s on that radio (its Wi-Fi loses
+ * packets), while a second connection is answered in 30 ms: a read is asked
+ * again after this long.
+ */
+export const STALL_AFTER = 1_200;
 /** Power, mode, navigation and preset changes can take a few seconds. */
 export const SLOW_TIMEOUT = 10_000;
 /** An FSAPI answer is a few KB; a description a few hundred bytes. */
@@ -61,6 +67,25 @@ export const SCAN_TIMEOUT_SECONDS = 8;
 /** The pages of a list (LIST_GET_NEXT), as afsapi asks them. */
 export const LIST_PAGE = 50;
 export const MAX_LIST_ITEMS = 200;
+/** Reading the menus of a radio (src/fsapi/menu.js). */
+export const MENU = {
+  /** The entries read around a step, and in the results of a search. */
+  PAGE: 34,
+  /** A menu being prepared is asked again this often... */
+  POLL: 250,
+  /** ...this many times (5 s). */
+  TRIES: 20,
+  /** A blocked list may be loading too (afsapi), or not be there at all. */
+  BLOCKED_TRIES: 4,
+  /** How long the radio is believed to stand where a walk left it. */
+  PLACE_TTL: 60_000,
+  /** nav.depth is a byte: above this it went below 0 (255 is -1). */
+  MAX_DEPTH: 127,
+  /** A search answers with what it has by then: Gladys gives up after 10 s. */
+  SEARCH_BUDGET: 8_500,
+  /** A search shorter than this stays in the presets and the sources. */
+  MIN_QUERY: 2,
+};
 /** Manual addresses accepted in the configuration. */
 export const MAX_HOSTS = 20;
 /** Volume steps assumed when a radio does not say (0-32, the common scale). */

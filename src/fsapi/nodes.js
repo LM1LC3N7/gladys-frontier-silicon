@@ -30,6 +30,13 @@ export const NODES = {
   INFO_GRAPHIC: 'netRemote.play.info.graphicUri',
   INFO_DURATION: 'netRemote.play.info.duration',
   NAV_STATE: 'netRemote.nav.state',
+  NAV_STATUS: 'netRemote.nav.status',
+  NAV_DEPTH: 'netRemote.nav.depth',
+  NAV_COUNT: 'netRemote.nav.numItems',
+  NAV_LIST: 'netRemote.nav.list',
+  NAVIGATE: 'netRemote.nav.action.navigate',
+  SELECT_ITEM: 'netRemote.nav.action.selectItem',
+  SEARCH_TERM: 'netRemote.nav.searchTerm',
   PRESETS: 'netRemote.nav.presets',
   SELECT_PRESET: 'netRemote.nav.action.selectPreset',
 };
@@ -58,6 +65,12 @@ export const STATUS = {
   NODE_DOES_NOT_EXIST: 'FS_NODE_DOES_NOT_EXIST',
   TIMEOUT: 'FS_TIMEOUT',
 };
+
+/** The `type` of an entry of netRemote.nav.list; 255 is a list not ready yet (afsapi). */
+export const MENU_TYPE = { FOLDER: 0, STATION: 1, SEARCH: 2, TEXT: 3, LOADING: 255 };
+
+/** netRemote.nav.action.navigate: the parent folder (-1, unsigned). */
+export const NAV_PARENT = 0xffffffff;
 
 /** netRemote.play.status */
 export const PLAY_STATUS = {

@@ -17,7 +17,13 @@
 
 import { lookup } from 'node:dns/promises';
 import { hostOf, isImage, isPublicAddress } from './artwork.js';
-import { HTTP_TIMEOUT, MAX_ARTWORK_BYTES, MAX_BYTES, USER_AGENT } from './constants.js';
+import {
+  HTTP_TIMEOUT,
+  MAX_ARTWORK_BYTES,
+  MAX_BYTES,
+  STALL_AFTER,
+  USER_AGENT,
+} from './constants.js';
 
 let fetchImpl = (...args) => globalThis.fetch(...args);
 
@@ -103,10 +109,52 @@ async function getBytes(url, { timeout, maxBytes, accept }) {
   }
 }
 
-/** GET `url`; resolves { status, text } for any HTTP status. Throws an HttpError. */
-export async function getText(url, { timeout = HTTP_TIMEOUT, maxBytes = MAX_BYTES } = {}) {
+const LATE = Symbol('late');
+
+/** The result of `first`, or of `fallback` when it takes more than `ms`. */
+async function unlessLate(first, ms, fallback) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms, LATE);
+  });
+  try {
+    const result = await Promise.race([first, late]);
+    return result === LATE ? await fallback() : result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * GET `url`; resolves { status, text } for any HTTP status. Throws an HttpError.
+ * An answer later than `stall` ms, by `onStall`: 'wait' for it, ask 'again'
+ * on a second connection (a read only: the first request may still arrive),
+ * or 'skip' it and resolve null (the caller checks the effect by itself).
+ */
+export async function getText(
+  url,
+  { timeout = HTTP_TIMEOUT, maxBytes = MAX_BYTES, stall = STALL_AFTER, onStall = 'wait' } = {},
+) {
   const accept = 'text/xml, application/xml;q=0.9, */*;q=0.1';
-  const { status, bytes } = await getBytes(url, { timeout, maxBytes, accept });
+  const first = getBytes(url, { timeout, maxBytes, accept });
+  const onLate = {
+    wait: () => first,
+    skip: () => {
+      first.catch(() => {});
+      return null;
+    },
+    again: () =>
+      Promise.any([first, getBytes(url, { timeout: timeout - stall, maxBytes, accept })]).catch(
+        (err) => {
+          throw err.errors[0];
+        },
+      ),
+  }[onStall];
+  const answer = await unlessLate(first, stall, onLate);
+  if (!answer) {
+    return null;
+  }
+  const { status, bytes } = answer;
   // The radios answer UTF-8; a stray byte becomes U+FFFD, as afsapi does.
   return { status, text: new TextDecoder('utf-8').decode(bytes) };
 }

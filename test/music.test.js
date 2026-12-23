@@ -10,11 +10,17 @@ import { validateMediaItems } from '@gladysassistant/integration-sdk';
 import { createFakeGladys } from '@gladysassistant/integration-sdk/testing';
 import { FrontierApp } from '../src/app.js';
 import { artworkOrigin, isPublicAddress } from '../src/artwork.js';
-import { PACING } from '../src/constants.js';
+import { MENU, PACING } from '../src/constants.js';
 import { buildRadioDevice } from '../src/devices.js';
 import { getImage, setFetch, setLookup } from '../src/http.js';
-import { fromPercent, nowPlayingOf, parseMediaId, toPercent } from '../src/music.js';
-import { MODE_KEYS, createRadio, installRadios, radioState } from './helpers/fakeRadio.js';
+import { fromPercent, menuId, nowPlayingOf, parseMediaId, toPercent } from '../src/music.js';
+import {
+  MODE_KEYS,
+  createRadio,
+  installRadios,
+  menuTree,
+  radioState,
+} from './helpers/fakeRadio.js';
 import { createFakeTimers } from './helpers/fakeTimers.js';
 
 const HOST = '192.168.1.183';
@@ -298,7 +304,7 @@ test('the catalog: the presets of the source, then the sources; it works in stan
     return data;
   };
   const root = await browse();
-  assert.equal(root.total, 6);
+  assert.equal(root.total, 7);
   assert.deepEqual(root.items[0], {
     id: 'preset:IR:1',
     type: 'radio',
@@ -307,10 +313,16 @@ test('the catalog: the presets of the source, then the sources; it works in stan
     browsable: false,
     playable: true,
   });
-  assert.deepEqual([root.items[5].id, root.items[5].browsable], ['sources', true]);
+  assert.deepEqual(
+    root.items.slice(5).map((i) => [i.id, i.title, i.browsable]),
+    [
+      ['menu:IR:', 'Internetradio', true],
+      ['sources', 'Sources', true],
+    ],
+  );
   assert.equal(radio.state.power, 0, 'reading turns nothing on');
   const second = await browse({ offset: 4, limit: 1 });
-  assert.deepEqual([second.items.map((i) => i.title), second.total], [['BBC Radio 3'], 6]);
+  assert.deepEqual([second.items.map((i) => i.title), second.total], [['BBC Radio 3'], 7]);
   const sources = await browse({ parentId: 'sources' });
   assert.deepEqual(
     sources.items.map((i) => [i.id, i.browsable]),
@@ -347,6 +359,200 @@ test('search and play: a preset, a source, from standby', async () => {
   assert.match((await play('preset:DAB:9')).error, /No preset "9"/);
   assert.match((await play('spotify:track:1')).error, /Unknown media/);
   assert.deepEqual(parseMediaId('preset:A:B:12'), { kind: 'preset', modeId: 'A:B', number: 12 });
+});
+
+// --- The menus of internet radio ------------------------------------------------------
+
+async function setupMenus(state = {}) {
+  const context = await setup({ state: live({ menu: menuTree(), ...state }) });
+  const { gladys, device } = context;
+  const browse = (parentId, options) =>
+    gladys.fake.musicBrowse(device, { parentId, offset: 0, limit: 50, ...options });
+  return {
+    ...context,
+    browse,
+    open: async (parentId, options) => {
+      const { success, data, error } = await browse(parentId, options);
+      assert.equal(success, true, error);
+      assert.deepEqual(validateMediaItems(data.items), []);
+      return data;
+    },
+    search: async (query, options) =>
+      (await gladys.fake.musicSearch(device, { query, ...options })).data.items,
+    play: (id) => gladys.fake.musicPlay(device, { id, type: 'radio' }),
+  };
+}
+
+const titles = (data) => data.items.map((i) => i.title);
+
+test('the menus: folders, stations, a long list page by page; what plays goes on', async () => {
+  const { open, radio, fake } = await setupMenus({ menuBusy: 3 });
+  const root = await open('menu:IR:');
+  assert.deepEqual(titles(root), ['Préférés', 'Locales France', 'Stations', 'Podcasts', 'Aide']);
+  assert.deepEqual(root.items[1], {
+    id: 'menu:IR:1~Locales France',
+    type: 'folder',
+    title: 'Locales France',
+    subtitle: 'Internetradio',
+    browsable: true,
+    playable: false,
+  });
+  assert.deepEqual(await open(root.items[0].id), { items: [], total: 0 });
+  assert.deepEqual(await open(root.items[4].id), { items: [], total: 0 }, 'texts are left out');
+  assert.deepEqual(titles(await open(root.items[2].id)), ['Par pays'], 'the search entry too');
+
+  const france = await open(root.items[1].id);
+  const first = await open(france.items[0].id);
+  assert.deepEqual([first.items.length, first.total], [50, 120], 'two answers of the radio');
+  assert.deepEqual([first.items[49].title, first.items[49].playable], ['Station 49', true]);
+  const last = await open(france.items[0].id, { offset: 100 });
+  assert.deepEqual([last.items.length, last.items[0].title], [20, 'Station 100']);
+  assert.deepEqual((await open(france.items[0].id, { offset: 120 })).items, []);
+  assert.equal(radio.state.name, 'RMC');
+  assert.ok(!fake.fsapi().some((c) => /SET .*(selectItem|sys\.|play\.)/.test(c)));
+});
+
+test('the menus: another source, standby, a folder that is gone say so', async () => {
+  const { browse, radio } = await setupMenus();
+  radio.state.mode = MODE_KEYS.DAB;
+  assert.match((await browse('menu:IR:')).error, /Switch Keukenradio to Internetradio first/);
+  assert.equal(radio.state.mode, MODE_KEYS.DAB, 'browsing never changes the source');
+  radio.state.mode = MODE_KEYS.IR;
+  radio.state.power = 0;
+  assert.match((await browse('menu:IR:')).error, /Turn Keukenradio on first/);
+  assert.equal(radio.state.power, 0);
+  radio.state.power = 1;
+  assert.match((await browse('menu:IR:1~Gone')).error, /Gone is no longer in the directory/);
+  assert.match((await browse('menu:IR:x')).error, /Unknown media/);
+  assert.match((await browse('menu:Nope:')).error, /Unknown media/);
+});
+
+test('search: the presets, then the directory; a result can be played or opened', async () => {
+  const { search, open, play, radio, fake } = await setupMenus();
+  const found = await search('fip');
+  assert.deepEqual(
+    found.map((i) => [i.id, i.type]),
+    [
+      ['preset:IR:2', 'radio'],
+      ['menu:IR:2~Stations/1?fip/0~FIP', 'folder'],
+      ['menu:IR:2~Stations/1?fip/1~FIP Jazz', 'radio'],
+      ['menu:IR:2~Stations/1?fip/2~FIP Rock', 'radio'],
+    ],
+  );
+  assert.equal((await search('fip', { type: 'radio' })).length, 3);
+  assert.equal((await search('fip', { limit: 2 })).length, 2);
+  assert.deepEqual(titles(await open(found[1].id)), ['FIP', 'Podcasts']);
+  assert.equal((await play(found[3].id)).success, true);
+  assert.equal(radio.state.name, 'FIP Rock');
+  fake.reset();
+  assert.deepEqual(await search('f'), await search('F'), 'one letter: the presets only');
+  assert.ok(!fake.fsapi().some((c) => c.includes('navigate')));
+});
+
+test('the menus: a walk goes on from where the last one stopped', async () => {
+  const { open, radio, fake, advance } = await setupMenus();
+  const steps = () => fake.fsapi().filter((c) => c.includes('navigate')).length;
+  const all = 'menu:IR:1~Locales France/0~Toutes les stations';
+  await open(all);
+  assert.equal(steps(), 2);
+  fake.reset();
+  await open(all, { offset: 50 });
+  assert.equal(steps(), 0, 'the next page: already there');
+  await open('menu:IR:1~Locales France');
+  assert.equal(steps(), 1, 'one up');
+  // Moved from elsewhere (UNDOK, the knob): seen by the depth, or too old to be believed.
+  radio.state.navPath = [];
+  radio.state.navDepth = 0;
+  assert.equal((await open(all)).total, 120);
+  await advance(MENU.PLACE_TTL);
+  fake.reset();
+  await open(all);
+  assert.equal(steps(), 4, 'back to the root, then down');
+  // Never above the root, even when a change of source left the count behind.
+  radio.state.navPath = [];
+  radio.state.navState = 0;
+  await open('menu:IR:');
+  assert.equal(radio.state.navDepth, 0);
+});
+
+test('search: too slow for Gladys, the presets found are shown, else it says so', async () => {
+  const { gladys, device, radio, app } = await setupMenus();
+  app.timers = { ...app.timers, setTimeout: (job) => (job(), 1), clearTimeout: () => {} };
+  const search = (query) => gladys.fake.musicSearch(device, { query });
+  assert.deepEqual(
+    (await search('fip')).data.items.map((i) => i.id),
+    ['preset:IR:2'],
+  );
+  assert.match((await search('mouv')).error, /slow to search its directory/);
+  await app.inMenus(app.stateOf(device), async () => {}); // the walks end by themselves
+  assert.equal(radio.state.searchTerm, 'mouv');
+});
+
+test('search: a query typed over is dropped, and one walk at a time', async () => {
+  const { search, radio } = await setupMenus();
+  const [a, b, c] = await Promise.all([search('jazz'), search('mou'), search('rock')]);
+  assert.deepEqual(
+    [a, b, c].map((r) => r.map((i) => i.title)),
+    [['TSF Jazz'], [], ['FIP Rock']],
+  );
+  assert.equal(radio.state.searchTerm, 'rock');
+});
+
+test('search: a radio without a directory, or on another source, still finds the presets', async () => {
+  const none = await setupMenus({ menu: null });
+  assert.deepEqual(
+    (await none.search('fip')).map((i) => i.id),
+    ['preset:IR:2'],
+  );
+  assert.deepEqual(none.logs, []);
+  const { search, radio, fake } = await setupMenus();
+  await search('fip');
+  radio.state.mode = MODE_KEYS.DAB;
+  fake.reset();
+  assert.deepEqual(
+    (await search('fip')).map((i) => i.id),
+    ['preset:IR:2'],
+  );
+  assert.ok(!fake.fsapi().some((c) => c.includes('navigate')));
+});
+
+test('a station kept in a scene: from standby, when it moved, when it is gone', async () => {
+  const { play, radio } = await setupMenus({ power: 0, mode: MODE_KEYS.DAB });
+  const id = (name) => `menu:IR:1~Locales France/0~Toutes les stations/7~${name}`;
+  assert.equal((await play(id('Station 7'))).success, true);
+  assert.deepEqual(
+    [radio.state.power, radio.state.mode, radio.state.name],
+    [1, MODE_KEYS.IR, 'Station 7'],
+  );
+  // Moved a little: found nearby. Moved far, or its folder is gone: searched.
+  const all = radio.state.menu[1].items[0].items;
+  all.unshift({ name: 'New', type: 1 }, { name: 'Newer', type: 1 });
+  radio.state.name = '';
+  assert.equal((await play(id('Station 7'))).success, true);
+  assert.equal(radio.state.name, 'Station 7');
+  radio.state.menu[1].name = 'Renamed';
+  radio.state.name = '';
+  assert.equal((await play(id('Station 7'))).success, true);
+  assert.equal(radio.state.name, 'Station 7');
+  assert.equal((await play(id('FIP'))).success, true, 'in the folder of its name');
+  assert.equal(radio.state.name, 'FIP');
+  assert.match((await play(id('Nowhere'))).error, /Nowhere is no longer in the directory/);
+  assert.match((await play('menu:IR:')).error, /Unknown media/);
+});
+
+test('the ids of the menus: the separators in a name survive', async () => {
+  const path = [
+    { key: 1, name: 'A/B: 100%' },
+    { key: 2, query: 'où ~ ?' },
+    { key: 3, name: '~ Hit A Jam ~' },
+  ];
+  assert.deepEqual(parseMediaId(menuId('IR', path)), { kind: 'menu', modeId: 'IR', path });
+  assert.deepEqual(parseMediaId('menu:IR:'), { kind: 'menu', modeId: 'IR', path: [] });
+  assert.equal(parseMediaId('menu:IR:1~%'), undefined);
+  const { open, play, radio } = await setupMenus();
+  const { items } = await open('menu:IR:1~Locales France');
+  assert.equal((await play(items[1].id)).success, true);
+  assert.equal(radio.state.name, 'Radio 100% / Hits: ~live?');
 });
 
 // --- The artwork ---------------------------------------------------------------------

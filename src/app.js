@@ -19,7 +19,7 @@ import {
 } from '@gladysassistant/integration-sdk';
 import { artworkOrigin, hostOf } from './artwork.js';
 import { normalizeConfig } from './config.js';
-import { PACING, SCAN_TIMEOUT_SECONDS, WIDGET_ACTIONS, WIDGETS } from './constants.js';
+import { MENU, PACING, SCAN_TIMEOUT_SECONDS, WIDGET_ACTIONS, WIDGETS } from './constants.js';
 import {
   FEATURE,
   buildRadioDevice,
@@ -33,21 +33,32 @@ import {
 } from './devices.js';
 import { FsapiClient, FsapiError, createQueue } from './fsapi/client.js';
 import { fsapiBase, ssdpRadio, urlHost } from './fsapi/discovery.js';
+import { RadioMenu, searchFor } from './fsapi/menu.js';
 import {
   can,
   findMode,
   findPreset,
+  fold,
   modesOf,
   nowPlayingLine,
   presetsOf,
   readingOf,
 } from './fsapi/model.js';
-import { DEVICE_PATH, NODES, PLAY_CAPS, PLAY_CONTROL, PLAY_STATUS } from './fsapi/nodes.js';
+import {
+  DEVICE_PATH,
+  MENU_TYPE,
+  NODES,
+  PLAY_CAPS,
+  PLAY_CONTROL,
+  PLAY_STATUS,
+} from './fsapi/nodes.js';
 import { getImage } from './http.js';
 import { T } from './i18n.js';
 import {
   SOURCES_FOLDER,
   fromPercent,
+  menuFolder,
+  menuItems,
   modeItems,
   nowPlayingOf,
   page,
@@ -195,6 +206,14 @@ export class FrontierApp {
         readAfter: 0,
         /** Muted by "pause" on a source that has no pause (see silence). */
         softPaused: false,
+        /** The walks in the menus, one after the other (see inMenus). */
+        menuTail: Promise.resolve(),
+        /** Where the last walk left the radio. */
+        menuPlace: {},
+        /** Where the search of the radio is (RadioMenu.findSearch), once looked for. */
+        searchPath: undefined,
+        /** Searches asked: only the last one typed is worth a walk. */
+        searches: 0,
       };
       this.radios.set(device.external_id, state);
     }
@@ -884,6 +903,18 @@ export class FrontierApp {
   }
 
   /** A mode the radio lets select (not "DMR", the remote playback), else an error. */
+  /** Turn the radio on, on a source ('' for the current one) -> its mode. */
+  async reachMode({ state, client }, wanted) {
+    const modes = await this.modesOf(state, client);
+    await this.ensurePower(client);
+    const mode = await this.currentMode(state, client);
+    const target = wanted ? this.selectableMode(modes, wanted) : mode;
+    if (target?.key !== mode?.key) {
+      await client.set(NODES.MODE, target.key, { slow: true });
+    }
+    return target;
+  }
+
   selectableMode(modes, query) {
     const mode = findMode(modes, query);
     if (!mode?.selectable) {
@@ -925,16 +956,7 @@ export class FrontierApp {
     }
     const wanted = String(fields.mode ?? '').trim();
     return this.command(t, async () => {
-      const modes = await this.modesOf(t.state, t.client);
-      await this.ensurePower(t.client);
-      let mode = await this.currentMode(t.state, t.client);
-      if (wanted) {
-        const target = this.selectableMode(modes, wanted);
-        if (target.key !== mode?.key) {
-          await t.client.set(NODES.MODE, target.key, { slow: true });
-          mode = target;
-        }
-      }
+      const mode = await this.reachMode(t, wanted);
       const presets = await this.presetsFor(t.state, t.client, mode?.id ?? '');
       const preset = findPreset(presets, query);
       if (!preset) {
@@ -1019,17 +1041,24 @@ export class FrontierApp {
   async readCatalog(device, job) {
     const t = this.target(device?.external_id);
     try {
-      return await job(await this.catalog(t));
+      return await job(await this.catalog(t), t);
     } catch (err) {
       throw this.commandError(t.radio, err);
     }
   }
 
-  /** The root: the presets of the current source, then the folder of the sources. */
+  /**
+   * The root: the presets of the current source, the menus of the internet
+   * radio (its directory of stations), then the folder of the sources.
+   */
   browseMusic(device, { parentId = null, offset, limit } = {}) {
-    return this.readCatalog(device, ({ current, modes, itemsOf }) => {
+    return this.readCatalog(device, ({ current, modes, itemsOf }, t) => {
       if (parentId === null) {
-        return page([...itemsOf(current), sourcesFolder()], { offset, limit });
+        const menus = modes.filter((m) => m.source === 'internet_radio' && m.selectable);
+        return page([...itemsOf(current), ...menus.map(menuFolder), sourcesFolder()], {
+          offset,
+          limit,
+        });
       }
       if (parentId === SOURCES_FOLDER) {
         return page(
@@ -1038,19 +1067,128 @@ export class FrontierApp {
         );
       }
       const parent = parseMediaId(parentId);
-      const mode = parent?.kind === 'mode' && modes.find((m) => m.id === parent.modeId);
+      const mode = parent?.kind !== 'preset' && modes.find((m) => m.id === parent?.modeId);
       if (!mode) {
         throw new Error(T.errors.unknownMedia);
+      }
+      if (parent.kind === 'menu') {
+        if (mode.key !== current?.key) {
+          throw new Error(T.errors.menuElsewhere(t.radio.name, mode.label));
+        }
+        return this.browseMenu(t, mode, parent.path, { offset, limit });
       }
       return page(itemsOf(mode), { offset, limit });
     });
   }
 
+  /** The presets and the sources, then the directory of the internet radio. */
   searchMusic(device, request) {
-    return this.readCatalog(device, ({ current, modes, itemsOf }) => {
+    return this.readCatalog(device, async ({ current, modes, itemsOf }, t) => {
       const others = modes.filter((mode) => mode.id !== current?.id);
-      const items = [current, ...others].flatMap(itemsOf);
-      return { items: searchItems([...items, ...modeItems(modes)], request) };
+      const known = [current, ...others].flatMap(itemsOf);
+      const items = searchItems([...known, ...modeItems(modes)], request);
+      return { items: [...items, ...(await this.searchDirectory(t, current, request, items))] };
+    });
+  }
+
+  /**
+   * One walk in the menus of a radio at a time: they are a place the radio
+   * stands in, two walks at once would lose each other.
+   */
+  inMenus(state, job) {
+    const run = state.menuTail.then(() => job());
+    state.menuTail = run.catch(() => {});
+    return run;
+  }
+
+  /** A folder of the menus; only those of the current source can be read. */
+  browseMenu({ radio, state, client }, mode, path, { offset = 0, limit = 50 }) {
+    return this.inMenus(state, async () => {
+      const menu = new RadioMenu(client, state.menuPlace);
+      try {
+        if (!(await menu.open(path))) {
+          throw new Error(T.errors.unknownStation(path.at(-1).name ?? path.at(-1).query));
+        }
+        const entries = await menu.read(offset, limit);
+        const items = menuItems(mode, path, entries);
+        if (entries.length < limit) {
+          // The end. Read whole, the texts and the search entries left out do not count.
+          return { items, total: offset === 0 ? items.length : offset + entries.length };
+        }
+        return { items, total: (await menu.count()) ?? offset + entries.length };
+      } catch (err) {
+        const refused = err instanceof FsapiError && err.code === 'status';
+        if (refused && (await client.tryGet(NODES.POWER)) !== 1) {
+          throw new Error(T.errors.menuOff(radio.name), { cause: err });
+        }
+        throw err;
+      }
+    });
+  }
+
+  /** Search the directory of the radio; whatever fails, the presets found stay. */
+  async searchDirectory({ radio, state, client }, mode, { query, type = null, limit = 20 }, found) {
+    const room = limit - found.length;
+    if (mode?.source !== 'internet_radio' || room <= 0 || fold(query).length < MENU.MIN_QUERY) {
+      return [];
+    }
+    state.searches += 1;
+    const turn = state.searches;
+    const typedOver = () => turn !== state.searches;
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = this.timers.setTimeout(resolve, MENU.SEARCH_BUDGET);
+    });
+    try {
+      const walk = this.inMenus(state, async () => {
+        if (typedOver()) {
+          return []; // a newer search is waiting
+        }
+        const menu = new RadioMenu(client, state.menuPlace, typedOver);
+        state.searchPath ??= await menu.findSearch();
+        const path = state.searchPath && searchFor(state.searchPath, query);
+        if (!path || !(await menu.open(path))) {
+          state.searchPath = undefined;
+          return [];
+        }
+        const entries = await menu.read(0, room);
+        return menuItems(mode, path, entries).filter((item) => !type || item.type === type);
+      });
+      const items = await Promise.race([walk, late]);
+      if (!items && found.length === 0) {
+        throw new Error(T.errors.searchSlow(radio.name));
+      }
+      return items ?? [];
+    } catch (err) {
+      if (!(err instanceof FsapiError)) {
+        throw err;
+      }
+      this.logger.debug?.(`Search on ${radio.name} failed: ${err.message}`);
+      return [];
+    } finally {
+      this.timers.clearTimeout(timer);
+    }
+  }
+
+  /** Play a station of the menus, where it was, else by its name in the search. */
+  playStation(t, { modeId, path }) {
+    const { state, client } = t;
+    const station = path.at(-1);
+    return this.command(t, async () => {
+      await this.reachMode(t, modeId);
+      await this.inMenus(state, async () => {
+        const menu = new RadioMenu(client, state.menuPlace);
+        let entry = (await menu.open(path.slice(0, -1))) ? await menu.find(station) : undefined;
+        if (entry?.type !== MENU_TYPE.STATION) {
+          state.searchPath ??= await menu.findSearch();
+          entry = state.searchPath && (await menu.searchStation(state.searchPath, station.name));
+        }
+        if (!entry) {
+          throw new Error(T.errors.unknownStation(station.name));
+        }
+        await client.set(NODES.SELECT_ITEM, entry.key, { slow: true });
+      });
+      await this.unpause(t);
     });
   }
 
@@ -1065,6 +1203,8 @@ export class FrontierApp {
       });
     } else if (wanted?.kind === 'mode') {
       await this.setMode({ radio: device?.external_id, mode: wanted.modeId });
+    } else if (wanted?.kind === 'menu' && wanted.path.at(-1)?.name) {
+      await this.playStation(this.target(device?.external_id), wanted);
     } else {
       throw new Error(T.errors.unknownMedia);
     }

@@ -20,6 +20,7 @@ Gladys ⇄ SDK ⇄ src/app.js (FrontierApp)
                  ├─ src/fsapi/xml.js        small hardened XML parser (pure)
                  ├─ src/devices.js          the radio device and its states (pure)
                  ├─ src/music.js            the music player: now playing, catalog (pure)
+                 ├─ src/fsapi/menu.js       the menus and the directory of a radio
                  ├─ src/artwork.js          which artwork addresses may be read (pure)
                  ├─ src/triggers.js         readings -> now_playing_changed (pure)
                  └─ src/widget.js           the "radio" widget (pure)

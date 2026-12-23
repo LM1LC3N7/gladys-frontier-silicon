@@ -60,6 +60,12 @@ The **Music** widget of Gladys drives the radio like a player:
 - **Previous, next, shuffle, repeat, seek**: depending on the source. On DAB
   and FM, previous and next look for another station; internet radio has
   neither. A command the source does not have shows an error.
+- **Every internet radio station**: when the radio is on its internet radio
+  source, the folder named after that source (**Internet radio** for instance)
+  opens its menus (by country, by genre, popular stations...), and the search
+  also finds the stations of its directory. These menus can only be read with
+  the radio on and on that source. Opening a folder does not change what you
+  listen to.
 - **Library and search**: the presets of the current source, and the
   **Sources** folder. The radio only gives the presets of its current source:
   those of the others show up once you have been there.
@@ -67,8 +73,9 @@ The **Music** widget of Gladys drives the radio like a player:
   only show if you turn on **Show artwork from the internet** in the
   configuration.
 
-The scene action that plays music on a speaker plays a preset or a source of
-this library. The radios have no queue.
+The scene action that plays music on a speaker plays a preset, a station or a
+source of this library. For a scene, prefer a preset: a station can change its
+name or leave the directory. The radios have no queue.
 
 ## Scenes
 

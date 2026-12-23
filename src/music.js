@@ -1,11 +1,15 @@
 // -----------------------------------------------------------------------------
 // The radio as a Gladys music player (Gladys 5.3+): what it plays, for
-// `publishNowPlaying`, and its catalog - the presets and the sources. Pure.
+// `publishNowPlaying`, and its catalog - the presets, the menus and the
+// sources. Pure.
 //
 // The ids of the catalog are stored in user scenes ("play music on a
 // speaker"), so they are forever:
 //   preset:<mode id>:<number>   a preset, by the number the radio shows
 //   mode:<mode id>              a source
+//   menu:<mode id>:<steps>      a folder or a station of the menus: the steps
+//                               from the root (src/fsapi/menu.js) joined by
+//                               "/", each <key>~<name> or <key>?<search>
 // -----------------------------------------------------------------------------
 
 import {
@@ -14,7 +18,7 @@ import {
   MUSIC_REPEAT_MODE,
 } from '@gladysassistant/integration-sdk';
 import { fold } from './fsapi/model.js';
-import { PLAY_STATUS } from './fsapi/nodes.js';
+import { MENU_TYPE, PLAY_STATUS } from './fsapi/nodes.js';
 
 /** The folder holding the sources of a radio. */
 export const SOURCES_FOLDER = 'sources';
@@ -103,9 +107,40 @@ export function nowPlayingOf(reading, { volumeMax, softPaused = false, artworkUr
 export const presetId = (modeId, number) => `preset:${modeId}:${number}`;
 export const modeItemId = (modeId) => `mode:${modeId}`;
 
-/** An id of the catalog -> { kind: 'preset', modeId, number } | { kind: 'mode', modeId } | undefined. */
+// The names are kept readable: only the separators are escaped.
+const escapeName = (text) =>
+  text.replace(/[%/:~?]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const stepId = ({ key, name, query }) =>
+  query === undefined ? `${key}~${escapeName(name)}` : `${key}?${escapeName(query)}`;
+export const menuId = (modeId, path) => `menu:${modeId}:${path.map(stepId).join('/')}`;
+
+/** The steps of a menu id -> [{ key, name } | { key, query }], undefined when malformed. */
+function parseSteps(text) {
+  const steps = text === '' ? [] : text.split('/').map((s) => /^(\d{1,6})([~?])(.*)$/.exec(s));
+  if (steps.includes(null)) {
+    return undefined;
+  }
+  try {
+    return steps.map(([, key, kind, name]) => ({
+      key: Number(key),
+      [kind === '~' ? 'name' : 'query']: decodeURIComponent(name),
+    }));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An id of the catalog -> { kind: 'preset', modeId, number }, { kind: 'mode',
+ * modeId }, { kind: 'menu', modeId, path } or undefined.
+ */
 export function parseMediaId(id) {
   const text = String(id ?? '');
+  const menu = /^menu:(.+):([^:]*)$/.exec(text);
+  if (menu) {
+    const path = parseSteps(menu[2]);
+    return path && { kind: 'menu', modeId: menu[1], path };
+  }
   const preset = /^preset:(.+):(\d{1,3})$/.exec(text);
   if (preset) {
     return { kind: 'preset', modeId: preset[1], number: Number(preset[2]) };
@@ -145,6 +180,31 @@ export const sourcesFolder = () => ({
   browsable: true,
   playable: false,
 });
+
+/** The folder of the menus of a source, named after it ("Radio internet"). */
+export const menuFolder = (mode) => ({
+  id: menuId(mode.id, []),
+  type: MUSIC_MEDIA_TYPES.FOLDER,
+  title: mode.label,
+  browsable: true,
+  playable: false,
+});
+
+/** Entries of a menu as MediaItems: the folders and the stations, not the texts. */
+export const menuItems = (mode, path, entries) =>
+  entries
+    .filter(({ name, type }) => name && [MENU_TYPE.FOLDER, MENU_TYPE.STATION].includes(type))
+    .map(({ key, name, type }) => {
+      const station = type === MENU_TYPE.STATION;
+      return {
+        id: menuId(mode.id, [...path, { key, name }]),
+        type: station ? MUSIC_MEDIA_TYPES.RADIO : MUSIC_MEDIA_TYPES.FOLDER,
+        title: name,
+        subtitle: mode.label,
+        browsable: !station,
+        playable: station,
+      };
+    });
 
 /** A page of a list, with the size of the whole list. */
 export const page = (items, { offset = 0, limit = 50 } = {}) => ({

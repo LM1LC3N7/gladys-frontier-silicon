@@ -21,6 +21,8 @@ standby. Still open, on this radio or on others:
 
 - [ ] Spotify, files and CD while they really play: `duration`, `position`,
       seek (cap 256), shuffle, repeat, the artwork address.
+- [ ] The menus on another brand: is the first search entry the one of the
+      stations (`RadioMenu.findSearch`)? Can they be read in standby?
 - [ ] A radio that has no `play.caps`: pause is tried, then mutes.
 - [ ] Does a volume change unmute a radio paused by a mute?
 - [ ] `play.info.text` on DAB: how often the scrolling text changes (the
@@ -43,8 +45,10 @@ standby. Still open, on this radio or on others:
 - Previous / next on internet radio: the previous / next preset?
 - The equalizer presets and the sleep timer (`sys.caps.eqPresets`,
   `sys.sleep`), an alarm clock view.
-- Browsing the radio's menus (`nav.list`) and searching its directory
-  (`nav.searchTerm`) from the library of the music player.
+- A scene action or a button that stores the station playing as a preset
+  (`play.addPreset`): it overwrites the slot.
+- The menus of the other sources in the library (the stations of DAB, the
+  files of the music player): `nav.list` serves the current source.
 - A per-radio PIN when several radios have different PINs.
 - An SSDP scan when a created radio stays offline, to follow a new address
   without a manual Discovery.

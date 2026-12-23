@@ -44,6 +44,7 @@ src/fsapi/model.js    answers -> values, modes, presets, readings (pure)
 src/fsapi/discovery.js SSDP answers, descriptions, FSAPI addresses (pure)
 src/fsapi/client.js   one radio: GET / SET / LIST_GET_NEXT, one request at a
                       time, spacing, FsapiError
+src/fsapi/menu.js     the menus of a radio: walk, read, search
 src/devices.js        the radio device, feature keys, external id, states (pure)
 src/music.js          the music player: now playing, catalog items (pure)
 src/artwork.js        which artwork addresses may be read (pure)
@@ -89,9 +90,22 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   answers FS_OK and does nothing; pause is FS_FAIL on every live source.
   Check the caps before a write (`requireCap`). Values seen: internet radio
   2050, DAB and FM 2060, AUX 0, CD 13, Bluetooth 12, Spotify 2253.
-- The same radio freezes for up to 5 s now and then (hence the 8 s timeout),
+- One answer in thirteen stalls for 5 s on the same radio (6 % of the packets
+  lost on its Wi-Fi), while a second connection is answered in 30 ms: a read
+  is asked again after 1.2 s (`STALL_AFTER`), a write never is. It also
   unmutes when it is turned on, reads its presets in standby, and has no
   `GET_MULTIPLE` (404). Durations and positions are milliseconds.
+- **The menus** (`netRemote.nav.list`) are a place the radio stands in, not
+  an address: one `navigate` per level (-1, unsigned, goes up). The old menu
+  still shows for a while, "ready" included: wait for `nav.depth` to move,
+  then for `nav.status` to leave 0. No 1 s pause needed;
+  35 entries per answer at most, 3835 in "all the stations" of France; the
+  list of an empty folder is FS_FAIL. Entry types: 0 folder, 1 station, 2
+  search (write `nav.searchTerm`, then `navigate` to it), 3 text. Only
+  `selectItem` changes what plays. Never go up from the root: it is accepted
+  and `nav.depth` falls to 255, off by one from then on (repaired by entering
+  a folder, then `nav.state` 0, 4 s, 1). The help page holds an access code: never
+  show the texts.
 - Presets need `netRemote.nav.state = 1` and depend on the mode; their keys
   start at 0, the radio shows them from 1 (`number`). The volume scale is
   `0 .. volumeSteps - 1` (afsapi recording: 33 steps, 0-32).
@@ -106,7 +120,8 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   feature keys (`FEATURE` in `src/devices.js`) and the external id shape
   `radio:<radio id>` (the radioId, else the MAC, else `ip-<address>`) are
   stored in user scenes and dashboards. Never rename them. Same for the
-  catalog ids (`preset:<mode id>:<number>`, `mode:<mode id>`, `src/music.js`).
+  catalog ids (`preset:<mode id>:<number>`, `mode:<mode id>`,
+  `menu:<mode id>:<steps>`, `src/music.js`).
 - **Local only, the PIN is a secret**: the client only talks to the radios'
   addresses on the LAN. One exception, off by default: `internet_artwork`
   lets `getImage` read the artwork (`src/artwork.js`: never another local
@@ -114,7 +129,8 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   string FSAPI requires, so no URL ever reaches a log, an error or a status
   (`http.js` keeps the cause code only, `FsapiError` names the node).
 - **Be gentle with the radios** (small single-threaded devices):
-  - one request at a time per radio (`FsapiClient.exclusive`), 0.3 s after a
+  - one request at a time per radio (`FsapiClient.exclusive`; only a stalled
+    one may overlap the next), 0.3 s after a
     write, 1 s after a slow one (power, mode, navigation, preset), as
     afsapi does; `Connection: close` frees the radio at once;
   - a 2 s scheduler tick sends nothing unless a radio is due; a radio is
@@ -128,6 +144,11 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   - the presets are read on demand only (widget, catalog, scene action,
     button), cached an hour per mode, never in the background poll (reading
     them switches the radio to navigation mode).
+- **One walk in the menus at a time** (`inMenus`), from where the last one
+  stopped if it is recent and the depth agrees (UNDOK or the knob may have
+  moved it), else from the root. Gladys gives 10 s: a search answers within
+  8.5 s with what it has. Browsing never turns the radio on nor changes its
+  source.
 - **One event per transition** (`src/triggers.js`): the first reading only
   arms; buffering (on, nothing to show) changes nothing; off/offline then
   playing fires; a change caused by a command sent through Gladys arms

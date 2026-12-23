@@ -125,6 +125,14 @@ export function presetsOf(items) {
     .filter((preset) => preset.name);
 }
 
+/** nav.list items -> [{ key, name, type }] (see MENU_TYPE). */
+export const menuEntriesOf = (items) =>
+  items.map((item) => ({
+    key: item.key,
+    name: clean(item.fields.name, 60),
+    type: item.fields.type,
+  }));
+
 // Common names of a family, folded, besides the family key itself.
 const FAMILY_ALIASES = {
   internet: 'internet_radio',

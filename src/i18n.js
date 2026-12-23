@@ -42,6 +42,12 @@ export const T = {
     notHere: (name, mode) =>
       mode ? `${name} cannot do this in ${mode}` : `${name} cannot do this now`,
     unknownMedia: 'Unknown media: pick a preset or a source of this radio',
+    unknownStation: (station) =>
+      `${station} is no longer in the directory of the radio: pick it again in the library`,
+    menuElsewhere: (name, mode) =>
+      `Switch ${name} to ${mode} first: a radio only gives the menus of its current source`,
+    searchSlow: (name) => `${name} is slow to search its directory: try again in a moment`,
+    menuOff: (name) => `Turn ${name} on first: its menus cannot be read in standby`,
     unknownArtwork: 'Unknown artwork',
   },
   test: {

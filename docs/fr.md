@@ -64,6 +64,12 @@ Le widget **Musique** de Gladys pilote la radio comme un lecteur :
   source. En DAB et en FM, précédent et suivant cherchent une autre station ;
   la radio internet n'en a pas. Une commande que la source n'a pas affiche une
   erreur.
+- **Toutes les radios Internet** : quand la radio est sur sa source radio
+  Internet, le dossier qui porte le nom de cette source (**Radio internet**
+  par exemple) ouvre ses menus (par pays, par genre, stations populaires…), et
+  la recherche trouve aussi les stations de son annuaire. Ces menus ne se
+  lisent que radio allumée et sur cette source. Ouvrir un dossier ne change pas
+  ce que vous écoutez.
 - **Bibliothèque et recherche** : les préréglages de la source actuelle, et
   le dossier **Sources**. La radio ne donne que les préréglages de sa source
   actuelle : ceux des autres apparaissent après y être passé une fois.
@@ -71,8 +77,9 @@ Le widget **Musique** de Gladys pilote la radio comme un lecteur :
   Internet. Ils ne s'affichent que si vous activez **Afficher les pochettes
   depuis Internet** dans la configuration.
 
-L'action de scène **Lancer une musique sur une enceinte** joue un préréglage
-ou une source de cette bibliothèque. Les radios n'ont pas de file d'attente.
+L'action de scène **Lancer une musique sur une enceinte** joue un préréglage,
+une station ou une source de cette bibliothèque. Pour une scène, préférez un
+préréglage : une station peut changer de nom ou quitter l'annuaire. Les radios n'ont pas de file d'attente.
 
 ## Scènes
 

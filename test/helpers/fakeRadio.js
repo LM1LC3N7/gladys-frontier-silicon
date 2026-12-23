@@ -42,6 +42,45 @@ export const MODES = [
 
 export const MODE_KEYS = Object.fromEntries(MODES.map((m, key) => [m.id, key]));
 
+const folder = (name, items) => ({ name, type: 0, items });
+const station = (name) => ({ name, type: 1 });
+const text = (name) => ({ name, type: 3 });
+
+/**
+ * The menus of internet radio, shaped as those of a Pure Evoke C-F6: an empty
+ * folder, a long one, two searches (the stations first), a help page.
+ */
+export const menuTree = () => [
+  folder('Préférés', []),
+  folder('Locales France', [
+    folder(
+      'Toutes les stations',
+      Array.from({ length: 120 }, (_, i) => station(`Station ${i}`)),
+    ),
+    station('Radio 100% / Hits: ~live?'),
+  ]),
+  folder('Stations', [
+    folder('Par pays', []),
+    {
+      name: 'Chercher stations',
+      type: 2,
+      search: (query) =>
+        [
+          folder('FIP', [station('FIP'), folder('Podcasts', [])]),
+          ...['FIP Jazz', 'FIP Rock', 'Station 7', 'Le Mouv'].map(station),
+        ].filter((i) => i.name.toLowerCase().includes(query.toLowerCase())),
+    },
+  ]),
+  folder('Podcasts', [{ name: 'Chercher podcasts', type: 2, search: () => [] }]),
+  folder('Aide', [text('For support:'), text(''), text('Access Code: XXXX')]),
+];
+
+/** The folder a radio stands in; null when it has no menu here (standby, another source). */
+function menuHere(s) {
+  if (!s.menu || s.navState !== 1 || s.mode !== MODE_KEYS.IR || !s.power) return null;
+  return s.navPath.at(-1) ?? s.menu;
+}
+
 /** A radio's state; every field can be overridden. */
 export function radioState(overrides = {}) {
   return {
@@ -66,6 +105,12 @@ export function radioState(overrides = {}) {
     repeat: 0,
     ignoresStop: false, // internet radio on the same Pure: FS_OK, and it plays on
     navState: 0,
+    menu: null, // see menuTree
+    navPath: [], // the lists entered
+    navDepth: 0, // counted apart: up at the root still takes one off
+    navNext: undefined, // the step being made: the old menu shows meanwhile
+    searchTerm: '',
+    menuBusy: 0, // answers "not ready" this many times after a step
     modes: MODES,
     // Preset names per mode key, with the padding the radios add.
     presets: {
@@ -98,9 +143,27 @@ const GETTERS = {
   'netRemote.play.shuffle': (s) => s.shuffle,
   'netRemote.play.repeat': (s) => s.repeat,
   'netRemote.nav.state': (s) => s.navState,
+  'netRemote.nav.status': (s) => (s.menuBusy > 0 ? (s.menuBusy--, 0) : 1),
+  'netRemote.nav.depth': (s) => {
+    // The first answer after a step is still about the old menu.
+    const before = s.navDepth & 255;
+    s.navNext?.();
+    s.navNext = undefined;
+    return before;
+  },
+  'netRemote.nav.numItems': (s) => menuHere(s)?.length ?? 0,
 };
 
 function listItems(node, s) {
+  if (node === 'netRemote.nav.list') {
+    const items = menuHere(s);
+    if (!items) return s.menu ? 'FS_NODE_BLOCKED' : 'FS_NODE_DOES_NOT_EXIST';
+    if (items.length === 0) return 'FS_FAIL';
+    return items.map(({ name, type }, key) => ({
+      key,
+      fields: `<field name="name">${typed(name)}</field>\n<field name="type"><u8>${type}</u8></field>\n<field name="subtype"><u8>0</u8></field>\n`,
+    }));
+  }
   if (node === 'netRemote.sys.caps.validModes') {
     return s.modes.map((m, key) => ({
       key,
@@ -141,12 +204,41 @@ function setNode(node, value, s) {
       if (!s.modes[n]?.selectable) return 'FS_FAIL';
       s.mode = n;
       s.navState = 0;
+      s.navPath = [];
       s.name = '';
       s.text = '';
       return 'FS_OK';
     case 'netRemote.nav.state':
       s.navState = n;
       return 'FS_OK';
+    case 'netRemote.nav.searchTerm':
+      s.searchTerm = value;
+      return 'FS_OK';
+    case 'netRemote.nav.action.navigate': {
+      const items = menuHere(s);
+      if (!items) return 'FS_NODE_BLOCKED';
+      if (s.navNext) return 'FS_NODE_BLOCKED';
+      if (n === 0xffffffff) {
+        s.navNext = () => {
+          s.navPath.pop();
+          s.navDepth -= 1;
+        };
+        return 'FS_OK';
+      }
+      if (items[n]?.type !== 0 && items[n]?.type !== 2) return 'FS_FAIL';
+      s.navNext = () => {
+        s.navPath.push(items[n].items ?? items[n].search(s.searchTerm));
+        s.navDepth += 1;
+      };
+      return 'FS_OK';
+    }
+    case 'netRemote.nav.action.selectItem': {
+      const item = menuHere(s)?.[n];
+      if (item?.type !== 1) return 'FS_FAIL';
+      s.name = item.name;
+      s.text = '';
+      return 'FS_OK';
+    }
     case 'netRemote.nav.action.selectPreset': {
       if (s.navState !== 1) return 'FS_NODE_BLOCKED';
       const name = s.presets[s.mode]?.[n]?.trim();
@@ -224,7 +316,9 @@ export function createRadio({
         return xml(answer(items));
       }
       const start = Number(rest[1]);
-      const max = Number(url.searchParams.get('maxItems')) || 50;
+      // A menu is cut at 35 entries, whatever is asked.
+      const most = node === 'netRemote.nav.list' ? 35 : Infinity;
+      const max = Math.min(Number(url.searchParams.get('maxItems')) || 50, most);
       const page = items.filter((i) => i.key > start).slice(0, max);
       const end = page.length === 0 || page[page.length - 1].key === items[items.length - 1].key;
       const body = page.map((i) => `<item key="${i.key}">\n${i.fields}</item>\n`).join('');

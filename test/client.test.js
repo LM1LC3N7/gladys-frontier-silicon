@@ -15,11 +15,12 @@ afterEach(() => fake?.restore());
 
 const BASE = 'http://192.168.1.183/fsapi';
 
-function client({ pin = '1234', sleeps = [] } = {}) {
+function client({ pin = '1234', sleeps = [], stall } = {}) {
   let now = 0;
   return new FsapiClient({
     baseUrl: BASE,
     pin,
+    stall,
     now: () => now,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -155,4 +156,36 @@ test('errors: statuses, PIN, HTTP, timeouts, garbage; never the PIN in a message
     'redirect: netRemote.sys.power: HTTP 302 redirect refused',
   ]);
   assert.ok(messages.every((m) => !m.includes('9876')));
+});
+
+test('an answer that stalls: a read is asked again, a write is sent once only', async () => {
+  const radio = createRadio();
+  let stalled = 1;
+  const never = () => new Promise(() => {});
+  fake = installRadios([radio], { delay: () => (stalled-- > 0 ? never() : undefined) });
+  const c = client({ stall: 5 });
+  assert.equal(await c.get('netRemote.sys.audio.volume'), 10);
+  assert.equal(fake.calls.length, 2);
+
+  // `checked`: the caller reads the effect, so the answer is not waited for.
+  stalled = 1;
+  fake.reset();
+  await c.set('netRemote.nav.state', 1, { checked: true });
+  assert.equal(fake.calls.length, 1);
+
+  // Any other write waits for its answer.
+  stalled = 0;
+  fake.restore();
+  const late = () => new Promise((resolve) => setTimeout(resolve, 30));
+  fake = installRadios([radio], { delay: late });
+  await c.set('netRemote.sys.audio.volume', 4);
+  assert.deepEqual([fake.calls.length, radio.state.volume], [1, 4]);
+
+  // Both tries fail: the first error, without the PIN.
+  radio.offline = true;
+  await assert.rejects(c.get('netRemote.sys.power'), (err) => {
+    assert.equal(err.code, 'network');
+    assert.ok(!err.message.includes('1234'));
+    return true;
+  });
 });

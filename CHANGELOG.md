@@ -17,6 +17,9 @@ the notes of the version's GitHub Release.
   shuffle, repeat, volume and mute, each where the source allows it.
 - The library and the search of the player: the presets of the current source
   and the sources, also for the "play music on a speaker" scene action.
+- Any internet radio station from the player: the menus of the radio (by
+  country, by genre, popular...) are a folder of the library, and the search
+  looks in the whole directory of the radio, not only in the presets.
 - Option "Show artwork from the internet", off by default: without it, only the
   images served by the radio itself are shown.
 - "Play" turns on a radio in standby.
@@ -40,8 +43,9 @@ the notes of the version's GitHub Release.
   Evoke C-F6 for instance), and Gladys only searched the first declared one.
 - Play and pause show as buttons in the device list, no longer as "No value
   recorded".
-- A radio that freezes for up to 5 seconds, as some do, no longer loses the
-  reading or the command.
+- A radio that freezes for up to 5 seconds, as some do on a weak Wi-Fi, no
+  longer loses the reading or the command, and is asked again after 1.2 s
+  instead of being waited for.
 
 ## [0.1.3] - 2026-12-08
 
