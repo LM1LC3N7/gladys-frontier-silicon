@@ -10,7 +10,7 @@
 // The value types: c8_array (text), u8/u16/u32/s8/s16/s32/e8 (integers).
 // -----------------------------------------------------------------------------
 
-import { MODE_FAMILIES, PLAY_STATUS, STATUS } from './nodes.js';
+import { MODE_FAMILIES, PLAY_CAPS, PLAY_STATUS, STATUS } from './nodes.js';
 import { XmlError, childOf, childrenOf, firstElement, parseXml, textOf } from './xml.js';
 
 const INTEGER_TYPES = new Set(['u8', 'u16', 'u32', 's8', 's16', 's32', 'e8']);
@@ -125,6 +125,14 @@ export function presetsOf(items) {
     .filter((preset) => preset.name);
 }
 
+/** nav.list items -> [{ key, name, type }] (see MENU_TYPE). */
+export const menuEntriesOf = (items) =>
+  items.map((item) => ({
+    key: item.key,
+    name: clean(item.fields.name, 60),
+    type: item.fields.type,
+  }));
+
 // Common names of a family, folded, besides the family key itself.
 const FAMILY_ALIASES = {
   internet: 'internet_radio',
@@ -175,13 +183,34 @@ export function findPreset(presets, query) {
   );
 }
 
+/** The sources that play live: no track, no length, nothing to seek. */
+const LIVE_SOURCES = new Set(['internet_radio', 'dab', 'fm', 'aux']);
+
+/** Does the source accept a command? Unknown caps (an older firmware): maybe. */
+export const can = (caps, bit) => !Number.isInteger(caps) || (caps & bit) !== 0;
+
+/**
+ * Does the source play tracks (a length, a position)? A podcast does, and it
+ * plays in the internet radio mode: its caps tell it from a live station.
+ */
+export function hasTrack(caps, source) {
+  if (!LIVE_SOURCES.has(source)) {
+    return true;
+  }
+  return Number.isInteger(caps) && (caps & (PLAY_CAPS.PAUSE | PLAY_CAPS.SEEK)) !== 0;
+}
+
+/** Milliseconds, as FSAPI counts them -> whole seconds, null when unknown. */
+const seconds = (ms) => (Number.isInteger(ms) && ms >= 0 ? Math.round(ms / 1000) : null);
+
 const PLAYING = new Set([PLAY_STATUS.BUFFERING, PLAY_STATUS.PLAYING, PLAY_STATUS.REBUFFERING]);
 
 /**
  * The raw values of a poll (src/fsapi/client.js readState) -> a reading:
  * { online, power, volume, mute, mode, status, playing, name, text, artist,
- *   album, graphic, at }. `mode` is the entry of `modes`, or a stub when the
- * key is unknown.
+ *   album, graphic, caps, duration, position, shuffle, repeat, at }. `mode` is
+ * the entry of `modes`, or a stub when the key is unknown; `duration` and
+ * `position` are seconds, null on a live source.
  */
 export function readingOf(raw, modes = [], at = Date.now()) {
   const power = raw.power === 1;
@@ -214,6 +243,11 @@ export function readingOf(raw, modes = [], at = Date.now()) {
     artist: clean(raw.artist),
     album: clean(raw.album),
     graphic: /^https?:\/\//i.test(graphic) ? graphic : '',
+    caps: Number.isInteger(raw.caps) ? raw.caps : null,
+    duration: seconds(raw.duration),
+    position: seconds(raw.position),
+    shuffle: raw.shuffle === 1,
+    repeat: [0, 1, 2].includes(raw.repeat) ? raw.repeat : 0,
     at,
   };
 }

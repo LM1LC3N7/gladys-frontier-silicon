@@ -140,6 +140,24 @@ test('SSDP answers: the raw text, the radios only, the LOCATION on the radio onl
     location: 'http://192.168.1.183:8080/dd.xml',
     name: 'Keukenradio',
   });
+  // Every brand has its own target ("pure_308"): recorded from an Evoke C-F6.
+  const pure = fixture('ssdp-answer-pure.txt');
+  const evoke = {
+    host: '192.168.1.183',
+    location: 'http://192.168.1.183/device',
+    name: 'Evoke C-F6',
+  };
+  assert.deepEqual(ssdpRadio({ source_ip: '192.168.1.183', headers: pure }), evoke);
+  // Its root device answer has no FSAPI target, only the server and the name.
+  const rootDevice = pure.replace(
+    /urn:schemas-frontier-silicon-com:pure_308:fsapi:1/g,
+    'upnp:rootdevice',
+  );
+  assert.deepEqual(ssdpRadio({ source_ip: '192.168.1.183', headers: rootDevice }), evoke);
+  // The UPnP renderer of the same radio is not the FSAPI one.
+  const renderer =
+    'HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.183:8080/dd.xml\r\nSERVER: POSIX, UPnP/1.0, Intel MicroStack/1.0.2777\r\nST: upnp:rootdevice\r\n';
+  assert.equal(ssdpRadio({ source_ip: '192.168.1.183', headers: renderer }), undefined);
   // Headers as an object work too; a LOCATION on another host is dropped.
   assert.deepEqual(
     ssdpRadio({

@@ -1,0 +1,9 @@
+HTTP/1.1 200 OK
+CACHE-CONTROL: max-age=1800
+EXT: 
+LOCATION: http://192.168.1.183:80/device
+SERVER: FOS/1.0 UPnP/1.0 Jupiter/6.5
+ST: urn:schemas-frontier-silicon-com:pure_308:fsapi:1
+USN: uuid:46C19E4A-472B-11E1-9F67-0022610A1B2C::urn:schemas-frontier-silicon-com:pure_308:fsapi:1
+SPEAKER-NAME: Evoke C-F6
+

@@ -7,12 +7,13 @@ human contributors.
 
 A Gladys Assistant **external integration** of type `device`: a Node.js
 service (Node 22+, ESM, no build step) in its own sandboxed Docker container,
-talking to Gladys through `@gladysassistant/integration-sdk` (v0.15). It
+talking to Gladys 5.3+ through `@gladysassistant/integration-sdk` (v0.16). It
 drives the internet radios built on a **Frontier Silicon** module (Roberts,
 Hama, Medion, Revo, Lenco, Auna... the UNDOK family) through FSAPI, their
 HTTP + XML API on the LAN: one device per radio (power, volume, mute,
-source, transport, playback state, now playing), a scene trigger, three
-scene actions and a dashboard widget. Local only. Unofficial: not
+source, transport, playback state, now playing, the music player and its
+catalog), a scene trigger, three scene actions and a dashboard widget. Local
+only, but for the artwork when the user allows it. Unofficial: not
 affiliated with Frontier Smart Technologies.
 
 ## Commands
@@ -43,17 +44,21 @@ src/fsapi/model.js    answers -> values, modes, presets, readings (pure)
 src/fsapi/discovery.js SSDP answers, descriptions, FSAPI addresses (pure)
 src/fsapi/client.js   one radio: GET / SET / LIST_GET_NEXT, one request at a
                       time, spacing, FsapiError
+src/fsapi/menu.js     the menus of a radio: walk, read, search
 src/devices.js        the radio device, feature keys, external id, states (pure)
+src/music.js          the music player: now playing, catalog items (pure)
+src/artwork.js        which artwork addresses may be read (pure)
 src/triggers.js       readings -> now_playing_changed (pure)
 src/widget.js         the "radio" widget (pure)
 src/config.js         config_schema normalized, the `hosts` grammar
 src/constants.js      pacing, limits, manifest keys
 src/i18n.js           runtime texts (en/fr)
 src/http.js           the only network access (fetch, timeout, size cap,
-                      no redirect, Connection: close)
+                      no redirect, Connection: close; getImage for artwork)
 test/fixtures/        answers of a real radio (the afsapi 1.0.2 recordings,
                       Apache-2.0, radio id anonymized), a description and an
-                      SSDP answer shaped after the documentation
+                      SSDP answer shaped after the documentation, the SSDP
+                      answer of a Pure Evoke C-F6 (anonymized)
 test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
                       the SDK's fake
 ```
@@ -76,6 +81,31 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   (`<webfsapi>`), else `http://<ip>/device`, else `http://<ip>/fsapi`. The
   host is always the address the radio answered from (`fsapiBase`): a
   description never sends the PIN elsewhere.
+- **SSDP**: every brand answers its own target (`undok:fsapi:1`,
+  `pure_308:fsapi:1`...) and the Gladys core searches the **first** declared
+  `st` only: the manifest declares `ssdp:all` alone, `ssdpRadio` filters. The
+  answers come within 5 s (MX), the scan listens 8 s.
+- **`netRemote.play.caps` tells the truth, the writes do not** (Pure Evoke
+  C-F6, firmware 2.9.10): on internet radio a stop, a shuffle or a repeat
+  answers FS_OK and does nothing; pause is FS_FAIL on every live source.
+  Check the caps before a write (`requireCap`). Values seen: internet radio
+  2050, DAB and FM 2060, AUX 0, CD 13, Bluetooth 12, Spotify 2253.
+- One answer in thirteen stalls for 5 s on the same radio (6 % of the packets
+  lost on its Wi-Fi), while a second connection is answered in 30 ms: a read
+  is asked again after 1.2 s (`STALL_AFTER`), a write never is. It also
+  unmutes when it is turned on, reads its presets in standby, and has no
+  `GET_MULTIPLE` (404). Durations and positions are milliseconds.
+- **The menus** (`netRemote.nav.list`) are a place the radio stands in, not
+  an address: one `navigate` per level (-1, unsigned, goes up). The old menu
+  still shows for a while, "ready" included: wait for `nav.depth` to move,
+  then for `nav.status` to leave 0. No 1 s pause needed;
+  35 entries per answer at most, 3835 in "all the stations" of France; the
+  list of an empty folder is FS_FAIL. Entry types: 0 folder, 1 station, 2
+  search (write `nav.searchTerm`, then `navigate` to it), 3 text. Only
+  `selectItem` changes what plays. Never go up from the root: it is accepted
+  and `nav.depth` falls to 255, off by one from then on (repaired by entering
+  a folder, then `nav.state` 0, 4 s, 1). The help page holds an access code: never
+  show the texts.
 - Presets need `netRemote.nav.state = 1` and depend on the mode; their keys
   start at 0, the radio shows them from 1 (`number`). The volume scale is
   `0 .. volumeSteps - 1` (afsapi recording: 33 steps, 0-32).
@@ -89,26 +119,36 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   (`src/constants.js`), the trigger values (`SOURCES`, `CHANGES`), the
   feature keys (`FEATURE` in `src/devices.js`) and the external id shape
   `radio:<radio id>` (the radioId, else the MAC, else `ip-<address>`) are
-  stored in user scenes and dashboards. Never rename them.
+  stored in user scenes and dashboards. Never rename them. Same for the
+  catalog ids (`preset:<mode id>:<number>`, `mode:<mode id>`,
+  `menu:<mode id>:<steps>`, `src/music.js`).
 - **Local only, the PIN is a secret**: the client only talks to the radios'
-  addresses on the LAN; the PIN travels in the query string FSAPI requires,
-  so no URL ever reaches a log, an error or a status (`http.js` keeps the
-  cause code only, `FsapiError` names the node).
+  addresses on the LAN. One exception, off by default: `internet_artwork`
+  lets `getImage` read the artwork (`src/artwork.js`: never another local
+  address, no redirect, images only, 300 KB). The PIN travels in the query
+  string FSAPI requires, so no URL ever reaches a log, an error or a status
+  (`http.js` keeps the cause code only, `FsapiError` names the node).
 - **Be gentle with the radios** (small single-threaded devices):
-  - one request at a time per radio (`FsapiClient.exclusive`), 0.3 s after a
+  - one request at a time per radio (`FsapiClient.exclusive`; only a stalled
+    one may overlap the next), 0.3 s after a
     write, 1 s after a slow one (power, mode, navigation, preset), as
     afsapi does; `Connection: close` frees the radio at once;
   - a 2 s scheduler tick sends nothing unless a radio is due; a radio is
     read every `poll_interval` (30 s by default, 10 s minimum): 1 request in
-    standby, 10 when on; the modes once a day (or when an unknown mode
-    shows up, at most once a minute);
+    standby, 11 when on (up to 15 on a source that plays tracks); the modes
+    once a day (or when an unknown mode shows up, at most once a minute);
   - after a command: read back after 2 s, then every 5 s for a minute;
   - two failed readings make a radio **offline** (some models leave the
     network in standby): it reads as off, one log line, retried once a
     minute; a refused PIN is retried every 10 minutes or on a new PIN;
-  - the presets are read on demand only (widget, scene action, button),
-    cached an hour per mode, never in the background poll (reading them
-    switches the radio to navigation mode).
+  - the presets are read on demand only (widget, catalog, scene action,
+    button), cached an hour per mode, never in the background poll (reading
+    them switches the radio to navigation mode).
+- **One walk in the menus at a time** (`inMenus`), from where the last one
+  stopped if it is recent and the depth agrees (UNDOK or the knob may have
+  moved it), else from the root. Gladys gives 10 s: a search answers within
+  8.5 s with what it has. Browsing never turns the radio on nor changes its
+  source.
 - **One event per transition** (`src/triggers.js`): the first reading only
   arms; buffering (on, nothing to show) changes nothing; off/offline then
   playing fires; a change caused by a command sent through Gladys arms
@@ -117,9 +157,17 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
   presets selected through Gladys would be loops.
 - **Mute is a toggle**: Gladys renders `television` / `volume-mute` as a
   button (learned on the Denon integration): each press flips the mute.
-- **Built blind**: no radio was at hand. Every FSAPI name lives in
-  `src/fsapi/` so a tester's report fixes one place; `TODO.md` lists what
-  to confirm.
+- **Play and pause are in the `television` category**, like power: Gladys
+  has no button for `music` play / pause in the device list ("no value
+  recorded"). The music player uses the writable `playback_state`.
+- **Pause on a live source is a mute** (`silence`, `softPaused`): these sources
+  have no pause. Everything that starts a playback calls `unpause` first or
+  after, so nothing is ever played in silence.
+- **Answer every write of the music player** (`confirmPlayer`), even when the
+  value did not move: the player says "no response" after 15 s otherwise.
+- **Built blind, then checked on one radio** (a Pure Evoke C-F6). Every FSAPI
+  name lives in `src/fsapi/` so a tester's report fixes one place; `TODO.md`
+  lists what to confirm.
 - **Read-only rootfs**: write nothing on disk.
 - **Versions belong to the Release workflow** (Actions → Release). Never edit
   `version` in `package.json` or in the manifest, nor the `docker_image` tag.

@@ -10,11 +10,18 @@
 // is reported, a timeout means the radio is asleep or gone).
 // -----------------------------------------------------------------------------
 
-import { HTTP_TIMEOUT, LIST_PAGE, MAX_LIST_ITEMS, SLOW_TIMEOUT, SPACING } from '../constants.js';
+import {
+  HTTP_TIMEOUT,
+  LIST_PAGE,
+  MAX_LIST_ITEMS,
+  SLOW_TIMEOUT,
+  SPACING,
+  STALL_AFTER,
+} from '../constants.js';
 import { HttpError, getText } from '../http.js';
 import { parseDescription } from './discovery.js';
-import { parseAnswer } from './model.js';
-import { NODES, NOW_NODES, STATUS } from './nodes.js';
+import { can, hasTrack, parseAnswer } from './model.js';
+import { NODES, NOW_NODES, PLAY_CAPS, STATUS } from './nodes.js';
 
 /**
  * A failed call. `code`:
@@ -56,12 +63,20 @@ const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const createQueue = () => ({ tail: Promise.resolve(), notBefore: 0 });
 
 export class FsapiClient {
-  constructor({ baseUrl, pin, sleep = defaultSleep, now = Date.now, queue = createQueue() }) {
+  constructor({
+    baseUrl,
+    pin,
+    sleep = defaultSleep,
+    now = Date.now,
+    queue = createQueue(),
+    stall = STALL_AFTER,
+  }) {
     this.baseUrl = baseUrl;
     this.pin = String(pin);
     this.sleep = sleep;
     this.now = now;
     this.queue = queue;
+    this.stall = stall;
   }
 
   /** Run `job` after every queued call, then hold the radio `spacing` ms. */
@@ -92,17 +107,27 @@ export class FsapiClient {
     return `${this.baseUrl}/${path}?${search}`;
   }
 
-  /** One call -> the parsed answer (FS_OK or FS_LIST_END), else an FsapiError. */
-  async call(path, params, { node, timeout = HTTP_TIMEOUT, spacing = SPACING.READ } = {}) {
+  /**
+   * One call -> the parsed answer (FS_OK or FS_LIST_END), else an FsapiError.
+   * A read that stalls is asked again (see getText).
+   */
+  async call(
+    path,
+    params,
+    { node, timeout = HTTP_TIMEOUT, spacing = SPACING.READ, onStall = 'again' } = {},
+  ) {
     return this.exclusive(async () => {
       let answer;
       try {
-        answer = await getText(this.url(path, params), { timeout });
+        answer = await getText(this.url(path, params), { timeout, stall: this.stall, onStall });
       } catch (err) {
         if (err instanceof HttpError) {
           throw new FsapiError(err.code, `${node}: ${err.message}`);
         }
         throw err;
+      }
+      if (!answer) {
+        return null;
       }
       if (answer.status === 403) {
         throw new FsapiError('pin', 'the radio refused the PIN (HTTP 403)', 403);
@@ -141,8 +166,12 @@ export class FsapiClient {
     }
   }
 
-  /** SET a node. `slow` for the writes the radio takes seconds to apply. */
-  async set(node, value, { slow = false } = {}) {
+  /**
+   * SET a node, sent once only. `slow` for the writes the radio takes seconds
+   * to apply; `checked` when the caller reads the effect of the write: an
+   * answer that stalls is then not waited for.
+   */
+  async set(node, value, { slow = false, checked = false } = {}) {
     await this.call(
       `SET/${node}`,
       { value: String(value) },
@@ -150,23 +179,23 @@ export class FsapiClient {
         node,
         timeout: slow ? SLOW_TIMEOUT : HTTP_TIMEOUT,
         spacing: slow ? SPACING.SLOW_SET : SPACING.SET,
+        onStall: checked ? 'skip' : 'wait',
       },
     );
   }
 
   /**
-   * A whole list (LIST_GET_NEXT pages from -1, each starting after the last
-   * key received) -> [{ key, fields }], at most MAX_LIST_ITEMS.
+   * A list (LIST_GET_NEXT pages from -1, each starting after the last key
+   * received) -> [{ key, fields }]: `count` items at most, after the key `start`.
    */
-  async list(node) {
+  async list(node, { start = -1, count = MAX_LIST_ITEMS } = {}) {
     const items = [];
-    let start = -1;
-    while (items.length < MAX_LIST_ITEMS) {
+    while (items.length < count) {
       let answer;
       try {
         answer = await this.call(
           `LIST_GET_NEXT/${node}/${start}`,
-          { maxItems: String(LIST_PAGE) },
+          { maxItems: String(Math.min(LIST_PAGE, count - items.length)) },
           { node, timeout: SLOW_TIMEOUT },
         );
       } catch (err) {
@@ -183,7 +212,7 @@ export class FsapiClient {
       }
       start = fresh[fresh.length - 1].key;
     }
-    return items.slice(0, MAX_LIST_ITEMS);
+    return items.slice(0, count);
   }
 
   // --- The reads the integration needs ------------------------------------------
@@ -195,6 +224,29 @@ export class FsapiClient {
       for (const [key, node] of Object.entries(NOW_NODES)) {
         raw[key] = await this.tryGet(node);
       }
+    }
+    return raw;
+  }
+
+  /**
+   * What only some sources have, added to a poll: the length and position of
+   * a track, the shuffle and repeat modes. Not one request on a live radio.
+   */
+  async readTrack(raw, source) {
+    if (raw.power !== 1) {
+      return raw;
+    }
+    if (hasTrack(raw.caps, source)) {
+      raw.duration = await this.tryGet(NODES.INFO_DURATION);
+      if (raw.duration > 0) {
+        raw.position = await this.tryGet(NODES.POSITION);
+      }
+    }
+    if (raw.caps !== null && can(raw.caps, PLAY_CAPS.SHUFFLE)) {
+      raw.shuffle = await this.tryGet(NODES.SHUFFLE);
+    }
+    if (raw.caps !== null && can(raw.caps, PLAY_CAPS.REPEAT)) {
+      raw.repeat = await this.tryGet(NODES.REPEAT);
     }
     return raw;
   }
@@ -213,10 +265,13 @@ export class FsapiClient {
     }
   }
 
+  /** -> true when it was off: a change of source turns it off, back to the root menu. */
   async enableNavigation() {
-    if ((await this.tryGet(NODES.NAV_STATE)) !== 1) {
+    const off = (await this.tryGet(NODES.NAV_STATE)) !== 1;
+    if (off) {
       await this.set(NODES.NAV_STATE, 1, { slow: true });
     }
+    return off;
   }
 
   async selectPreset(key) {

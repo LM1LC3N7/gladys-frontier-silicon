@@ -11,6 +11,7 @@
 import { WIDGET_COLORS } from '@gladysassistant/integration-sdk';
 import { WIDGET_ACTIONS } from './constants.js';
 import { FEATURE, ids } from './devices.js';
+import { PLAY_STATUS } from './fsapi/nodes.js';
 import { T } from './i18n.js';
 
 const pick = (text, language) => (typeof text === 'string' ? text : (text[language] ?? text.en));
@@ -72,7 +73,7 @@ function presetButtons(presets, modeId) {
 }
 
 /**
- * `state`: { reading, offline, pinRefused, presets: { modeId, list } }.
+ * `state`: { reading, offline, pinRefused, softPaused, presets: { modeId, list } }.
  */
 export function radioWidget({ deviceId, name, state, language = 'en' }) {
   const components = [{ type: 'text', text: String(name).slice(0, 40), variant: 'heading' }];
@@ -119,12 +120,15 @@ export function radioWidget({ deviceId, name, state, language = 'en' }) {
   if (on && reading.mode) {
     items.push({ label: T.widget.source, value: reading.mode.label.slice(0, 40), icon: 'radio' });
   }
-  if (on && reading.status !== null && T.widget.status[reading.status]) {
+  // Paused by Gladys, a live source still says it plays.
+  const status = state.softPaused ? PLAY_STATUS.PAUSED : reading?.status;
+  const playing = Boolean(reading?.playing) && !state.softPaused;
+  if (on && T.widget.status[status]) {
     items.push({
       label: T.widget.playback,
-      value: pick(T.widget.status[reading.status], language),
-      icon: reading.playing ? 'play' : 'pause',
-      color: reading.playing ? WIDGET_COLORS.SUCCESS : WIDGET_COLORS.NEUTRAL,
+      value: pick(T.widget.status[status], language),
+      icon: playing ? 'play' : 'pause',
+      color: playing ? WIDGET_COLORS.SUCCESS : WIDGET_COLORS.NEUTRAL,
     });
   }
   components.push({ type: 'status', items });
