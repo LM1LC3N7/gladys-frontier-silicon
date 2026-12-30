@@ -10,6 +10,8 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - The Gladys music player (Gladys 5.3): station or title, artist, album,
@@ -85,7 +87,8 @@ the notes of the version's GitHub Release.
   presets as buttons.
 - "Test the radios" and "List the presets" buttons.
 
-[Unreleased]: https://github.com/LM1LC3N7/gladys-frontier-silicon/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/LM1LC3N7/gladys-frontier-silicon/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/LM1LC3N7/gladys-frontier-silicon/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/LM1LC3N7/gladys-frontier-silicon/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/LM1LC3N7/gladys-frontier-silicon/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/LM1LC3N7/gladys-frontier-silicon/releases/tag/v0.1.1
