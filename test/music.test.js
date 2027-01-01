@@ -617,17 +617,25 @@ test('the ids of the menus: the separators in a name survive', async () => {
 
 // --- The artwork ---------------------------------------------------------------------
 
-/** Serve images outside the radios; everything else goes to the fake radio. */
-function serveImages(images, addresses = [{ address: '93.184.215.14' }]) {
+/**
+ * Serve images outside the radios ({ location } for a redirect); everything else
+ * goes to the fake radio. `local`: the names that resolve to the local network.
+ */
+function serveImages(images, { local = [] } = {}) {
   const asked = [];
   const radios = setFetch(async (url, init) => {
     if (!(url in images)) {
       return radios(url, init);
     }
     asked.push(url);
-    return new Response(images[url], { status: 200 });
+    const { location } = images[url];
+    return location
+      ? new Response(null, { status: 302, headers: { location } })
+      : new Response(images[url], { status: 200 });
   });
-  const previous = setLookup(async () => addresses);
+  const previous = setLookup(async (host) => [
+    { address: local.includes(host) ? '192.168.1.1' : '93.184.215.14' },
+  ]);
   restore.unshift(() => {
     setLookup(previous);
     setFetch(radios);
@@ -686,7 +694,7 @@ test('artwork: never another device of the network, never anything but an image'
     [true, false, false, false, true, false, false],
   );
   // A public name pointing to the local network.
-  serveImages({ [LOGO]: PNG }, [{ address: '192.168.1.1' }]);
+  serveImages({ [LOGO]: PNG }, { local: ['assets.example.com'] });
   await assert.rejects(getImage(LOGO), /local address refused/);
   restore.shift()();
   serveImages({ [LOGO]: '<html></html>' });
@@ -694,4 +702,57 @@ test('artwork: never another device of the network, never anything but an image'
   restore.shift()();
   serveImages({ [LOGO]: Buffer.concat([PNG, Buffer.alloc(301 * 1024)]) });
   await assert.rejects(getImage(LOGO), /over 300 KB/);
+});
+
+test('artwork: a logo that moved is followed, three times at most', async () => {
+  const secure = LOGO.replace('http:', 'https:');
+  const cdn = 'https://cdn.example.net/789204.png';
+  const moved = {
+    [LOGO]: { location: secure },
+    [secure]: { location: '/logos/789204.png' },
+    'https://assets.example.com/logos/789204.png': { location: cdn },
+    [cdn]: PNG,
+  };
+  const { last, gladys } = await setup({ config: { internet_artwork: true } });
+  const asked = serveImages(moved);
+  const image = await gladys.fake.musicGetArtwork(last('artwork'));
+  assert.equal(image.data?.image, PNG.toString('base64'), image.error);
+  assert.deepEqual(asked, Object.keys(moved));
+  restore.shift()();
+  const last4 = 'https://cdn.example.net/new.png';
+  const tooFar = serveImages({ ...moved, [cdn]: { location: last4 }, [last4]: PNG });
+  await assert.rejects(getImage(LOGO), /redirect refused/);
+  assert.ok(!tooFar.includes(last4));
+});
+
+test('artwork: a redirect never leads to the local network, nor an error to an address', async () => {
+  const inside = 'http://intranet.example.com/x.png'; // a public name of a local address
+  for (const location of [
+    'http://192.168.1.1/reboot',
+    `http://${HOST}/fsapi/SET/netRemote.sys.power?pin=1234&value=0`,
+    'http://[::1]/x.png',
+    'http://nas/x.png',
+    'http://user:pass@example.com/x.png',
+    'file:///etc/passwd',
+    'http://[/x.png',
+    inside,
+  ]) {
+    const asked = serveImages(
+      { [LOGO]: { location }, [location]: PNG },
+      { local: ['intranet.example.com'] },
+    );
+    await assert.rejects(getImage(LOGO), (err) => {
+      assert.match(err.message, /^(local address refused|redirect to an invalid address)$/);
+      return true;
+    });
+    assert.deepEqual(asked, [LOGO], location);
+    restore.shift()();
+  }
+  // The radio serves its images itself: it has no reason to send Gladys elsewhere.
+  const own = `http://${HOST}:8080/cover.png`;
+  const { last, gladys } = await setup({ state: live({ graphic: own }) });
+  const asked = serveImages({ [own]: { location: LOGO }, [LOGO]: PNG });
+  const { success, error } = await gladys.fake.musicGetArtwork(last('artwork'));
+  assert.deepEqual([success, error], [false, 'HTTP 302 redirect refused']);
+  assert.deepEqual(asked, [own]);
 });

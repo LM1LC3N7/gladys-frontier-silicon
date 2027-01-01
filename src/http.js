@@ -1,11 +1,11 @@
 // -----------------------------------------------------------------------------
-// The only place that talks to the network: one GET, with a timeout, a size
-// cap and no redirect. The tests replace `fetch` with `setFetch()` and the
-// name resolution with `setLookup()`.
+// The only place that talks to the network: one GET, with a timeout and a size
+// cap, and no redirect but for an artwork from the internet. The tests replace
+// `fetch` with `setFetch()` and the name resolution with `setLookup()`.
 //
 // getText() talks to the radios, on the LAN. getImage() reads an artwork:
 // from a radio, or from the internet when the user allowed it, in which case
-// a name resolving to a local address is refused.
+// a local address is refused, or a name resolving to one, at every redirect.
 //
 // The radios are single-threaded: `Connection: close` frees the radio as
 // soon as it answered (afsapi does the same), so the UNDOK app or another
@@ -16,11 +16,12 @@
 // -----------------------------------------------------------------------------
 
 import { lookup } from 'node:dns/promises';
-import { hostOf, isImage, isPublicAddress } from './artwork.js';
+import { artworkOrigin, hostOf, isImage, isPublicAddress } from './artwork.js';
 import {
   HTTP_TIMEOUT,
   MAX_ARTWORK_BYTES,
   MAX_BYTES,
+  MAX_REDIRECTS,
   STALL_AFTER,
   USER_AGENT,
 } from './constants.js';
@@ -45,7 +46,7 @@ export function setLookup(impl) {
 
 /**
  * A failed request. `code`: timeout, network, too_large, redirect, and for
- * an artwork address, http, not_image.
+ * an artwork: address, http, not_image.
  */
 export class HttpError extends Error {
   constructor(code, message) {
@@ -77,8 +78,11 @@ async function readCapped(body, maxBytes) {
   return Buffer.concat(chunks, total);
 }
 
-/** GET `url`; resolves { status, bytes } for any HTTP status. Throws an HttpError. */
-async function getBytes(url, { timeout, maxBytes, accept }) {
+/**
+ * GET `url`; resolves { status, bytes } for any HTTP status. Throws an HttpError,
+ * for a redirect too, unless the caller asks for its address: { status, location }.
+ */
+async function getBytes(url, { timeout, maxBytes, accept, redirects = false }) {
   const signal = AbortSignal.timeout(Math.max(1, timeout));
   try {
     const response = await fetchImpl(url, {
@@ -92,6 +96,10 @@ async function getBytes(url, { timeout, maxBytes, accept }) {
     });
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel().catch(() => {});
+      const location = redirects && response.headers.get('location');
+      if (location) {
+        return { status: response.status, location };
+      }
       throw new HttpError('redirect', `HTTP ${response.status} redirect refused`);
     }
     return { status: response.status, bytes: await readCapped(response.body, maxBytes) };
@@ -159,28 +167,54 @@ export async function getText(
   return { status, text: new TextDecoder('utf-8').decode(bytes) };
 }
 
-/**
- * Read an artwork -> its bytes (PNG, JPEG or WebP). `internet`: the address
- * is not a radio's, so its name must resolve to public addresses only.
- */
-export async function getImage(url, { internet = true, timeout = HTTP_TIMEOUT } = {}) {
-  if (internet) {
-    const host = hostOf(new URL(url));
-    let addresses;
+/** Refuse an address that is not on the internet, or a name that resolves to a local one. */
+async function requireInternet(url) {
+  let addresses = [];
+  if (artworkOrigin(url, []) === 'internet') {
     try {
-      addresses = await lookupImpl(host);
+      addresses = await lookupImpl(hostOf(new URL(url)));
     } catch (err) {
       throw new HttpError('network', `name not resolved (${err?.code ?? 'error'})`);
     }
-    if (addresses.length === 0 || !addresses.every(({ address }) => isPublicAddress(address))) {
-      throw new HttpError('address', 'local address refused');
-    }
   }
-  const { status, bytes } = await getBytes(url, {
-    timeout,
-    maxBytes: MAX_ARTWORK_BYTES,
-    accept: 'image/png, image/jpeg, image/webp',
-  });
+  if (addresses.length === 0 || !addresses.every(({ address }) => isPublicAddress(address))) {
+    throw new HttpError('address', 'local address refused');
+  }
+}
+
+/** Where a redirect leads, a relative address included. */
+function redirected(location, from) {
+  try {
+    return new URL(location, from).href;
+  } catch {
+    throw new HttpError('redirect', 'redirect to an invalid address');
+  }
+}
+
+/**
+ * Read an artwork -> its bytes (PNG, JPEG or WebP), within `timeout` in all.
+ * `internet`: the address is not a radio's. Its redirects are followed, each
+ * one checked like the first address; those of a radio are refused.
+ */
+export async function getImage(url, { internet = true, timeout = HTTP_TIMEOUT } = {}) {
+  const deadline = Date.now() + timeout;
+  let answer;
+  for (let left = internet ? MAX_REDIRECTS : 0; ; left -= 1) {
+    if (internet) {
+      await requireInternet(url);
+    }
+    answer = await getBytes(url, {
+      timeout: deadline - Date.now(),
+      maxBytes: MAX_ARTWORK_BYTES,
+      accept: 'image/png, image/jpeg, image/webp',
+      redirects: left > 0,
+    });
+    if (!answer.location) {
+      break;
+    }
+    url = redirected(answer.location, url);
+  }
+  const { status, bytes } = answer;
   if (status !== 200) {
     throw new HttpError('http', `HTTP ${status}`);
   }

@@ -125,9 +125,11 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
 - **Local only, the PIN is a secret**: the client only talks to the radios'
   addresses on the LAN. One exception, off by default: `internet_artwork`
   lets `getImage` read the artwork (`src/artwork.js`: never another local
-  address, no redirect, images only, 300 KB). The PIN travels in the query
-  string FSAPI requires, so no URL ever reaches a log, an error or a status
-  (`http.js` keeps the cause code only, `FsapiError` names the node).
+  address, three redirects at most and each one checked like the first
+  address, images only, 300 KB). Nothing else follows a redirect, above all
+  not the FSAPI calls. The PIN travels in the query string FSAPI requires, so
+  no URL ever reaches a log, an error or a status (`http.js` keeps the cause
+  code only, `FsapiError` names the node).
 - **Be gentle with the radios** (small single-threaded devices):
   - one request at a time per radio (`FsapiClient.exclusive`; only a stalled
     one may overlap the next), 0.3 s after a

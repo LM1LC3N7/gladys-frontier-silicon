@@ -22,6 +22,9 @@ the notes of the version's GitHub Release.
   start no longer shows an error in the player: it is loading, then plays. It
   gives way to what you ask the radio meanwhile (another station, pause,
   standby...).
+- Station logos and album covers whose address redirects (http to https for
+  instance) show up. Every redirect is checked like the first address: never
+  another device of the local network.
 
 ## [0.2.0] - 2026-12-30
 

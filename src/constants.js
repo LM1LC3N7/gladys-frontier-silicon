@@ -96,6 +96,8 @@ export const DEFAULT_VOLUME_STEPS = 33;
 
 /** An artwork, as Gladys accepts it (the bytes of a PNG, JPEG or WebP). */
 export const MAX_ARTWORK_BYTES = 300 * 1024;
+/** An artwork from the internet may have moved (http to https, a CDN) this many times. */
+export const MAX_REDIRECTS = 3;
 
 /** Manifest keys (forever: stored in user scenes and dashboards). */
 export const ACTIONS = { TEST: 'test_connection', PRESETS: 'list_presets' };
