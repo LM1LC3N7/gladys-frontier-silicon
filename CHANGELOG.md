@@ -16,6 +16,13 @@ the notes of the version's GitHub Release.
   GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, denials of service; dependency of
   the integration SDK).
 
+### Fixed
+
+- A station, a preset or a source that a slow radio takes more than 8.5 s to
+  start no longer shows an error in the player: it is loading, then plays. It
+  gives way to what you ask the radio meanwhile (another station, pause,
+  standby...).
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

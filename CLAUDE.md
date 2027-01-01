@@ -147,8 +147,10 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
 - **One walk in the menus at a time** (`inMenus`), from where the last one
   stopped if it is recent and the depth agrees (UNDOK or the knob may have
   moved it), else from the root. Gladys gives 10 s: a search answers within
-  8.5 s with what it has. Browsing never turns the radio on nor changes its
-  source.
+  8.5 s with what it has, a play says it is loading and goes on (`inTime`). A
+  walk towards a station stops when another command changes what plays
+  (`overtaken`): the last one asked wins. Browsing never turns the radio on
+  nor changes its source.
 - **One event per transition** (`src/triggers.js`): the first reading only
   arms; buffering (on, nothing to show) changes nothing; off/offline then
   playing fires; a change caused by a command sent through Gladys arms

@@ -73,6 +73,9 @@ import { radioWidget } from './widget.js';
 
 const defaultTimers = { setTimeout, clearTimeout, setInterval, clearInterval };
 
+/** What inTime() resolves when the job is not done yet. */
+const LATE = Symbol('late');
+
 export class FrontierApp {
   constructor({
     gladys,
@@ -204,6 +207,8 @@ export class FrontierApp {
         /** Commands sent, and the count the last reading started after. */
         commands: 0,
         readAfter: 0,
+        /** Commands that change what plays: a slow start gives way to the next one. */
+        turn: 0,
         /** Muted by "pause" on a source that has no pause (see silence). */
         softPaused: false,
         /** The walks in the menus, one after the other (see inMenus). */
@@ -607,13 +612,16 @@ export class FrontierApp {
   /**
    * Run a command on a radio. `quiet`: the "now playing" change it causes
    * fires no scene event. Then the radio is read soon, and often for a minute.
+   * The job is given `overtaken`: was the radio asked to play something else since?
    */
   async command({ radio, state }, job, { quiet = true } = {}) {
     if (quiet) {
       state.quietUntil = this.now() + PACING.FAST_WINDOW;
+      state.turn += 1;
     }
+    const { turn } = state;
     try {
-      return await job();
+      return await job(() => turn !== state.turn);
     } catch (err) {
       throw this.commandError(radio, err);
     } finally {
@@ -902,7 +910,6 @@ export class FrontierApp {
     await this.confirmPlayer(t.radio, 'mute', muted);
   }
 
-  /** A mode the radio lets select (not "DMR", the remote playback), else an error. */
   /** Turn the radio on, on a source ('' for the current one) -> its mode. */
   async reachMode({ state, client }, wanted) {
     const modes = await this.modesOf(state, client);
@@ -915,6 +922,7 @@ export class FrontierApp {
     return target;
   }
 
+  /** A mode the radio lets select (not "DMR", the remote playback), else an error. */
   selectableMode(modes, query) {
     const mode = findMode(modes, query);
     if (!mode?.selectable) {
@@ -1005,6 +1013,19 @@ export class FrontierApp {
   }
 
   // --- Music player: the catalog and the artwork -------------------------------------
+
+  /** The result of `job`, or LATE when Gladys is about to give up; the job goes on. */
+  async inTime(job) {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = this.timers.setTimeout(() => resolve(LATE), PACING.MUSIC_BUDGET);
+    });
+    try {
+      return await Promise.race([job, late]);
+    } finally {
+      this.timers.clearTimeout(timer);
+    }
+  }
 
   /**
    * The current source and its presets. The radios read them in standby too:
@@ -1135,10 +1156,6 @@ export class FrontierApp {
     state.searches += 1;
     const turn = state.searches;
     const typedOver = () => turn !== state.searches;
-    let timer;
-    const late = new Promise((resolve) => {
-      timer = this.timers.setTimeout(resolve, MENU.SEARCH_BUDGET);
-    });
     try {
       const walk = this.inMenus(state, async () => {
         if (typedOver()) {
@@ -1154,46 +1171,78 @@ export class FrontierApp {
         const entries = await menu.read(0, room);
         return menuItems(mode, path, entries).filter((item) => !type || item.type === type);
       });
-      const items = await Promise.race([walk, late]);
-      if (!items && found.length === 0) {
+      const items = await this.inTime(walk);
+      if (items !== LATE) {
+        return items;
+      }
+      if (found.length === 0) {
         throw new Error(T.errors.searchSlow(radio.name));
       }
-      return items ?? [];
+      return [];
     } catch (err) {
       if (!(err instanceof FsapiError)) {
         throw err;
       }
       this.logger.debug?.(`Search on ${radio.name} failed: ${err.message}`);
       return [];
-    } finally {
-      this.timers.clearTimeout(timer);
     }
   }
 
-  /** Play a station of the menus, where it was, else by its name in the search. */
+  /**
+   * Play a station of the menus, where it was, else by its name in the search.
+   * The walk can be long: it stops when the radio is asked for something else.
+   */
   playStation(t, { modeId, path }) {
     const { state, client } = t;
     const station = path.at(-1);
-    return this.command(t, async () => {
-      await this.reachMode(t, modeId);
-      await this.inMenus(state, async () => {
-        const menu = new RadioMenu(client, state.menuPlace);
-        let entry = (await menu.open(path.slice(0, -1))) ? await menu.find(station) : undefined;
-        if (entry?.type !== MENU_TYPE.STATION) {
-          state.searchPath ??= await menu.findSearch();
-          entry = state.searchPath && (await menu.searchStation(state.searchPath, station.name));
+    return this.command(t, async (overtaken) => {
+      try {
+        await this.reachMode(t, modeId);
+        await this.inMenus(state, async () => {
+          const menu = new RadioMenu(client, state.menuPlace, overtaken);
+          let entry = (await menu.open(path.slice(0, -1))) ? await menu.find(station) : undefined;
+          if (entry?.type !== MENU_TYPE.STATION) {
+            state.searchPath ??= await menu.findSearch();
+            entry = state.searchPath && (await menu.searchStation(state.searchPath, station.name));
+          }
+          if (overtaken()) {
+            return;
+          }
+          if (!entry) {
+            throw new Error(T.errors.unknownStation(station.name));
+          }
+          await client.set(NODES.SELECT_ITEM, entry.key, { slow: true });
+        });
+      } catch (err) {
+        if (!overtaken()) {
+          throw err;
         }
-        if (!entry) {
-          throw new Error(T.errors.unknownStation(station.name));
-        }
-        await client.set(NODES.SELECT_ITEM, entry.key, { slow: true });
-      });
-      await this.unpause(t);
+      }
+      if (!overtaken()) {
+        await this.unpause(t);
+      }
     });
   }
 
-  /** Play an item of the catalog (the player, or the "play music" scene action). */
+  /**
+   * Play an item of the catalog (the player, or the "play music" scene action).
+   * A slow radio is not an error: the item is then said to be loading, and the
+   * reading that follows the command tells what plays in the end.
+   */
   async playMedia(device, media) {
+    const { radio, state } = this.target(device?.external_id);
+    const start = this.startMedia(device, media);
+    const { turn } = state; // the one the start just took
+    if ((await this.inTime(start)) !== LATE) {
+      return;
+    }
+    start.catch((err) => this.logger.warn(`${radio.name}: slow start failed: ${err.message}`));
+    if (turn === state.turn) {
+      await this.publishPlayer(radio, { playback_state: MUSIC_PLAYBACK_STATE.BUFFERING });
+    }
+  }
+
+  async startMedia(device, media) {
     const wanted = parseMediaId(media?.id);
     if (wanted?.kind === 'preset') {
       await this.playPreset({

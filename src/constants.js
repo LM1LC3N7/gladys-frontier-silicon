@@ -55,6 +55,11 @@ export const PACING = {
   PRESETS_TTL: 60 * 60_000,
   /** A scene action reuses a reading this recent instead of asking the radio. */
   FRESH: 10_000,
+  /**
+   * Gladys gives up on a command of the music player after 10 s: it is
+   * answered by then, a search with what it found, a station as starting.
+   */
+  MUSIC_BUDGET: 8_500,
   /** The automatic discovery at (re)connection, at most once an hour. */
   DISCOVERY_TTL: 60 * 60_000,
 };
@@ -81,8 +86,6 @@ export const MENU = {
   PLACE_TTL: 60_000,
   /** nav.depth is a byte: above this it went below 0 (255 is -1). */
   MAX_DEPTH: 127,
-  /** A search answers with what it has by then: Gladys gives up after 10 s. */
-  SEARCH_BUDGET: 8_500,
   /** A search shorter than this stays in the presets and the sources. */
   MIN_QUERY: 2,
 };

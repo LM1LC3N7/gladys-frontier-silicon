@@ -477,14 +477,14 @@ test('the menus: a walk goes on from where the last one stopped', async () => {
 
 test('search: too slow for Gladys, the presets found are shown, else it says so', async () => {
   const { gladys, device, radio, app } = await setupMenus();
-  app.timers = { ...app.timers, setTimeout: (job) => (job(), 1), clearTimeout: () => {} };
+  slowDown(app);
   const search = (query) => gladys.fake.musicSearch(device, { query });
   assert.deepEqual(
     (await search('fip')).data.items.map((i) => i.id),
     ['preset:IR:2'],
   );
   assert.match((await search('mouv')).error, /slow to search its directory/);
-  await app.inMenus(app.stateOf(device), async () => {}); // the walks end by themselves
+  await walksDone({ app, device });
   assert.equal(radio.state.searchTerm, 'mouv');
 });
 
@@ -538,6 +538,66 @@ test('a station kept in a scene: from standby, when it moved, when it is gone', 
   assert.equal(radio.state.name, 'FIP');
   assert.match((await play(id('Nowhere'))).error, /Nowhere is no longer in the directory/);
   assert.match((await play('menu:IR:')).error, /Unknown media/);
+});
+
+/** From now on, every command of the player takes longer than Gladys waits. */
+function slowDown(app) {
+  app.timers = { ...app.timers, setTimeout: (job) => (job(), 1), clearTimeout: () => {} };
+}
+/** The walks left running end by themselves. */
+const walksDone = async ({ app, device }) => {
+  await app.inMenus(app.stateOf(device), async () => {});
+  await new Promise((resolve) => setImmediate(resolve));
+};
+const deep = (name) => `menu:IR:1~Locales France/0~Toutes les stations/7~${name}`;
+
+test('a station slow to start: no error, it is loading, then it plays', async () => {
+  const context = await setupMenus({ power: 0, mute: 1 });
+  const { play, radio, last, advance, app, logs } = context;
+  slowDown(app);
+  assert.equal((await play(deep('Station 7'))).success, true);
+  assert.equal(last('playback_state'), 3);
+  assert.notEqual(radio.state.name, 'Station 7', 'answered before it plays');
+  await walksDone(context);
+  assert.equal(radio.state.name, 'Station 7');
+  await advance(PACING.SETTLE);
+  assert.deepEqual([last('playback_state'), last('title')], [1, 'Station 7']);
+  assert.deepEqual(logs, []);
+});
+
+test('a slow start that fails: logged, and the player says what really plays', async () => {
+  const context = await setupMenus();
+  const { play, last, advance, app, logs } = context;
+  slowDown(app);
+  assert.equal((await play(deep('Nowhere'))).success, true);
+  assert.equal(last('playback_state'), 3);
+  await walksDone(context);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /Keukenradio: slow start failed: Nowhere is no longer in the directory/);
+  await advance(PACING.SETTLE);
+  assert.deepEqual([last('playback_state'), last('title')], [1, 'RMC']);
+});
+
+test('a slow start gives way to what is asked next, but not to the volume', async () => {
+  for (const [next, expected] of [
+    [({ play }) => play('preset:IR:2'), { name: 'FIP', power: 1, mute: 0 }],
+    [({ set }) => set('power', 0), { name: 'RMC', power: 0, mute: 0 }],
+    [({ set }) => set('playback_state', 0), { name: 'RMC', power: 1, mute: 1 }],
+    [({ set }) => set('music_volume', 50), { name: 'Station 7', power: 1, mute: 0 }],
+  ]) {
+    const context = await setupMenus();
+    const { play, radio, app, fake, logs } = context;
+    slowDown(app);
+    await play(deep('Station 7'));
+    assert.equal(radio.state.name, 'RMC', 'still walking');
+    assert.equal((await next(context)).success, true);
+    await walksDone(context);
+    const { name, power, mute } = radio.state;
+    assert.deepEqual({ name, power, mute }, expected);
+    const selected = fake.fsapi().some((c) => c.startsWith('SET netRemote.nav.action.selectItem'));
+    assert.equal(selected, expected.name === 'Station 7');
+    assert.deepEqual(logs, []);
+  }
 });
 
 test('the ids of the menus: the separators in a name survive', async () => {
