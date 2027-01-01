@@ -125,9 +125,11 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
 - **Local only, the PIN is a secret**: the client only talks to the radios'
   addresses on the LAN. One exception, off by default: `internet_artwork`
   lets `getImage` read the artwork (`src/artwork.js`: never another local
-  address, no redirect, images only, 300 KB). The PIN travels in the query
-  string FSAPI requires, so no URL ever reaches a log, an error or a status
-  (`http.js` keeps the cause code only, `FsapiError` names the node).
+  address, three redirects at most and each one checked like the first
+  address, images only, 300 KB). Nothing else follows a redirect, above all
+  not the FSAPI calls. The PIN travels in the query string FSAPI requires, so
+  no URL ever reaches a log, an error or a status (`http.js` keeps the cause
+  code only, `FsapiError` names the node).
 - **Be gentle with the radios** (small single-threaded devices):
   - one request at a time per radio (`FsapiClient.exclusive`; only a stalled
     one may overlap the next), 0.3 s after a
@@ -147,8 +149,10 @@ test/helpers/         a fake radio behind a fake fetch, fake timers; Gladys is
 - **One walk in the menus at a time** (`inMenus`), from where the last one
   stopped if it is recent and the depth agrees (UNDOK or the knob may have
   moved it), else from the root. Gladys gives 10 s: a search answers within
-  8.5 s with what it has. Browsing never turns the radio on nor changes its
-  source.
+  8.5 s with what it has, a play says it is loading and goes on (`inTime`). A
+  walk towards a station stops when another command changes what plays
+  (`overtaken`): the last one asked wins. Browsing never turns the radio on
+  nor changes its source.
 - **One event per transition** (`src/triggers.js`): the first reading only
   arms; buffering (on, nothing to show) changes nothing; off/offline then
   playing fires; a change caused by a command sent through Gladys arms
